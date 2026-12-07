@@ -289,8 +289,50 @@ def _delta_R(summaries, bands):
     return out
 
 
+def stuck_ensembles(best_log_prob, threshold):
+    """Which ensembles are stuck: best log-probability more than ``threshold`` below the best.
+
+    ``best_log_prob`` is each ensemble's highest log-probability so far.  A
+    chain this far behind the others has, by the evidence of the others, not
+    found the mode that matters; waiting for it costs the whole fit, and
+    pooling it puts weight on a configuration the data reject.
+    """
+    best = np.asarray(best_log_prob, dtype=float)
+    if best.ndim != 1 or best.size == 0:
+        raise ValueError("best_log_prob must be a non-empty 1-D array")
+    return best < best.max() - float(threshold)
+
+
+def choose_donors(stuck, rng):
+    """For each stuck ensemble, a donor drawn uniformly from those not stuck. (n,)
+
+    ``-1`` where an ensemble is not stuck.  Uniform rather than best-only: the
+    point is to put the chain back among the modes the healthy ensembles hold,
+    not to collapse every restart onto one of them.
+    """
+    stuck = np.asarray(stuck, dtype=bool)
+    healthy = np.flatnonzero(~stuck)
+    if healthy.size == 0:
+        raise ValueError("every ensemble is stuck; there is no donor")
+    out = np.full(stuck.size, -1)
+    out[stuck] = rng.choice(healthy, size=int(stuck.sum()))
+    return out
+
+
 class EnsembleRunner:
-    """Runs independent chains, one per task, and pools them afterwards."""
+    """Runs independent chains, one per task, and pools them afterwards.
+
+    A chain can also be run in segments, :meth:`start` then :meth:`advance`
+    any number of times, which is what restarting stuck ensembles needs: run
+    every ensemble to a checkpoint in burn-in, find the stuck ones
+    (:func:`stuck_ensembles`), hand each a healthy ensemble's current state
+    (:func:`choose_donors`), and continue.  Every chain keeps its own random
+    stream, so a restarted one diverges from its donor at once.  Restarts
+    happen inside burn-in only, so the retained draws are still those of a
+    Markov chain run from some starting state -- the restart changes where a
+    chain starts, never what it samples.  The cost is that ensembles are no
+    longer independent, and R-hat between them is then optimistic.
+    """
 
     def __init__(self, schedule, n_ensembles, n_steps, n_burn, init,
                  init_name="unnamed"):
@@ -333,6 +375,60 @@ class EnsembleRunner:
         #: The acceptance counters of the chain just run (see schedule_stats).
         self.last_stats = schedule_stats(self.schedule)
         return trace
+
+    def start(self, index, root_seed):
+        """The starting state of ensemble ``index`` and its random stream."""
+        index = int(index)
+        if not 0 <= index < self.n_ensembles:
+            raise IndexError(
+                f"ensemble {index} outside [0, {self.n_ensembles})")
+        rng = np.random.default_rng(int(self.seeds(root_seed)[index]))
+        return self.init(rng, index), rng
+
+    def advance(self, state, target, rng, n_steps, trace):
+        """Run one segment of a chain; returns the final state.
+
+        The schedule is reset first, so anything an algorithm keeps between
+        calls (a persistent tempering ladder) starts afresh each segment, and
+        :attr:`last_stats` holds this segment's counters only.
+        """
+        reset_schedule(self.schedule)
+        state = HybridDriver(self.schedule).run(state, target, rng,
+                                                n_total=int(n_steps), trace=trace)
+        self.last_stats = schedule_stats(self.schedule)
+        return state
+
+    def run_with_restarts(self, target, root_seed, checkpoints, threshold):
+        """Every ensemble in this process, restarting stuck ones at ``checkpoints``.
+
+        ``checkpoints`` are step counts inside burn-in.  Returns the
+        :class:`EnsembleResult` and, per checkpoint, the donor array of
+        :func:`choose_donors`.  The donor draw has its own stream, derived from
+        ``root_seed``, so it never perturbs any chain's.
+        """
+        marks = sorted(int(c) for c in checkpoints)
+        if marks and (marks[0] <= 0 or marks[-1] >= self.n_burn):
+            raise ValueError(f"checkpoints {marks} must lie inside burn-in (0, {self.n_burn})")
+        chains = [self.start(i, root_seed) for i in range(self.n_ensembles)]
+        states = [c[0] for c in chains]
+        rngs = [c[1] for c in chains]
+        traces = [Trace(n_sites=s.n_sites, k_max=s.k_max, n_exp=s.n_exp) for s in states]
+        donor_rng = np.random.default_rng([int(root_seed), 0x5EED])
+        history, done = [], 0
+        for mark in marks + [self.n_steps]:
+            for i in range(self.n_ensembles):
+                states[i] = self.advance(states[i], target, rngs[i], mark - done, traces[i])
+            done = mark
+            if mark == self.n_steps:
+                break
+            best = [float(np.max(t.log_prob)) for t in traces]
+            donors = choose_donors(stuck_ensembles(best, threshold), donor_rng)
+            for i in np.flatnonzero(donors >= 0):
+                states[i] = states[int(donors[i])].copy()
+            history.append(donors)
+        result = EnsembleResult(traces=[t.discard_burn_in(self.n_burn) for t in traces],
+                                seeds=self.seeds(root_seed), init_name=self.init_name)
+        return result, history
 
     def run(self, target, root_seed):
         """Run every ensemble in this process. (:class:`EnsembleResult`)

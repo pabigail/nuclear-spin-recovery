@@ -43,6 +43,8 @@ from .design import (
 )
 from .driver import HybridDriver, Schedule, Step, reset_schedule, schedule_stats
 from .ensemble import (
+    choose_donors,
+    stuck_ensembles,
     RHAT_PARAMETERS,
     Agreement,
     EnsembleResult,
@@ -165,6 +167,7 @@ __all__ = [
     "add_noise",
     "band_index",
     "by_band",
+    "choose_donors",
     "compare_couplings",
     "coupling_posterior",
     "couplings",
@@ -197,6 +200,7 @@ __all__ = [
     "single_spin_modulation",
     "site_gains",
     "spread_across_k",
+    "stuck_ensembles",
     "submission_script",
     "summarize",
     "to_angular",

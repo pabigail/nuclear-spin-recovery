@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .driver import HybridDriver
+from .driver import HybridDriver, reset_schedule, schedule_stats
 from .post.detection import BANDS
 from .trace import Trace
 
@@ -327,8 +327,11 @@ class EnsembleRunner:
         state = self.init(rng, index)
         trace = Trace(n_sites=state.n_sites, k_max=state.k_max,
                       n_exp=state.n_exp)
+        reset_schedule(self.schedule)
         HybridDriver(self.schedule).run(state, target, rng,
                                         n_total=self.n_steps, trace=trace)
+        #: The acceptance counters of the chain just run (see schedule_stats).
+        self.last_stats = schedule_stats(self.schedule)
         return trace
 
     def run(self, target, root_seed):

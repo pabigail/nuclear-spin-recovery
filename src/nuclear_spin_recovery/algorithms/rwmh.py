@@ -35,6 +35,8 @@ class RWMH(Algorithm):
 
         log_alpha = proposed_lp - current_lp + log_ratio
         accept = np.log(rng.uniform(size=state.n_replicas)) < log_alpha
+        self._count("proposed", state.n_replicas)
+        self._count("accepted", int(np.sum(accept)))
         out = self._merge(state, proposed, accept)
         if (self.block.name == "offsets"
                 and getattr(self.proposal, "redraw_unoccupied", False)):

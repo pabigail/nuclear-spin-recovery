@@ -49,6 +49,35 @@ class Schedule:
         return sum(step.n_steps for step in self.steps)
 
 
+def reset_schedule(schedule):
+    """Reset every algorithm of a schedule: counters and anything carried over.
+
+    A chain must start from a reset schedule, because the algorithm objects are
+    reused from one chain to the next in the same process.
+    """
+    for step in schedule:
+        reset = getattr(step.algorithm, "reset", None)
+        if reset is not None:
+            reset()
+
+
+def schedule_stats(schedule):
+    """Acceptance counters of every block, keyed ``"<block>:<label>.<counter>"``.
+
+    ``<block>`` is the block's position in the schedule, so two blocks running
+    the same algorithm stay apart.  A tempering block also reports its inner
+    algorithms, summed over rungs, as ``"<block>:pt:<inner label>.<counter>"``.
+    """
+    out = {}
+    for i, step in enumerate(schedule):
+        alg = step.algorithm
+        for key, n in getattr(alg, "stats", {}).items():
+            out[f"{i}:{alg.label}.{key}"] = int(n)
+        for key, n in getattr(alg, "inner_stats", {}).items():
+            out[f"{i}:pt:{key}"] = int(n)
+    return out
+
+
 class HybridDriver:
     """Cycles a schedule until the step budget is spent."""
 

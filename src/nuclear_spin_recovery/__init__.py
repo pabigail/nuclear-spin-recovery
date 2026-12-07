@@ -38,7 +38,7 @@ from .design import (
     measurement_table_html,
     write_measurement_csv,
 )
-from .driver import HybridDriver, Schedule, Step
+from .driver import HybridDriver, Schedule, Step, reset_schedule, schedule_stats
 from .ensemble import (
     RHAT_PARAMETERS,
     Agreement,
@@ -179,9 +179,11 @@ __all__ = [
     "predictive_signals",
     "read_hyperfine_table",
     "relaxed_couplings",
+    "reset_schedule",
     "residual_distribution",
     "rhat",
     "run_ensemble",
+    "schedule_stats",
     "secular_components",
     "signal_measure",
     "simulate_coherence",

@@ -56,7 +56,29 @@ class Target:
 
 
 class Algorithm(ABC):
-    """One MCMC update rule applied to one parameter block."""
+    """One MCMC update rule applied to one parameter block.
+
+    Every algorithm keeps **acceptance counters** in :attr:`stats`: a dict of
+    integer counts, such as ``proposed`` and ``accepted``, that it adds to as
+    it steps.  They are diagnostics only.  Counting never draws a random
+    number, so a chain is bit-identical with or without anyone reading them.
+    :meth:`reset` clears them, and with them any state an algorithm carries
+    from one call to the next; a new chain must start from a reset.
+    """
+
+    @property
+    def stats(self) -> dict:
+        """Acceptance counters accumulated since the last :meth:`reset`."""
+        if not hasattr(self, "_stats"):
+            self._stats = {}
+        return self._stats
+
+    def _count(self, key, n=1):
+        self.stats[key] = self.stats.get(key, 0) + int(n)
+
+    def reset(self):
+        """Forget everything carried between calls: counters and any memory."""
+        self._stats = {}
 
     @abstractmethod
     def step(self, state, target, rng):

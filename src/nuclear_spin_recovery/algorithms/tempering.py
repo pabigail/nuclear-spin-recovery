@@ -64,6 +64,22 @@ class ParallelTempering(Algorithm):
                 state = self._advance_rungs(state, step.algorithm, target, rng)
         return self.attempt_swap(state, target, rng)
 
+    def reset(self):
+        """Clear the counters, the inner algorithms' too."""
+        super().reset()
+        for step in self.inner:
+            step.algorithm.reset()
+
+    @property
+    def inner_stats(self) -> dict:
+        """The inner algorithms' counters, summed over every rung, by label."""
+        out = {}
+        for step in self.inner:
+            for key, n in step.algorithm.stats.items():
+                name = f"{step.algorithm.label}.{key}"
+                out[name] = out.get(name, 0) + n
+        return out
+
     def _advance_rungs(self, state, algorithm, target, rng):
         """One inner step per rung, each against its own inverse temperature.
 
@@ -96,6 +112,9 @@ class ParallelTempering(Algorithm):
             untempered[b] - untempered[a])
         accepted = bool(np.log(rng.uniform()) < log_alpha)
         self.last_swap = (a, b, accepted)
+        lo, hi = min(a, b), max(a, b)
+        self._count(f"swap_{lo}_{hi}_proposed")
+        self._count(f"swap_{lo}_{hi}_accepted", accepted)
         if not accepted:
             return state
         out = state.copy()

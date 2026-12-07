@@ -103,12 +103,14 @@ class RJMCMC(Algorithm):
         current_lp = target.log_prob(state, beta=beta)
         proposed = state.copy()
         log_ratio = np.zeros(state.n_replicas)
+        moves = [None] * state.n_replicas
 
         for r in range(state.n_replicas):
             free = np.flatnonzero(~proposed.occupied[r])
             k_new, move = self.kernel.propose(rng, int(proposed.k[r]), free.size)
             if move is None:
                 continue
+            moves[r] = move
             log_ratio[r] = self.kernel.log_ratio(int(proposed.k[r]), move, free.size)
             if move == "birth":
                 self._birth(proposed, r, int(rng.choice(free)))
@@ -118,6 +120,10 @@ class RJMCMC(Algorithm):
         proposed_lp = target.log_prob(proposed, beta=beta)
         accept = np.log(rng.uniform(size=state.n_replicas)) < (
             proposed_lp - current_lp + log_ratio)
+        for move, ok in zip(moves, accept):
+            if move is not None:
+                self._count(f"{move}_proposed")
+                self._count(f"{move}_accepted", bool(ok))
         return self._merge(state, proposed, accept)
 
     @staticmethod

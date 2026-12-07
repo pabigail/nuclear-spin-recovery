@@ -23,7 +23,15 @@ from pathlib import Path
 
 import numpy as np
 
-from .algorithms import RJMCMC, RWMH, BirthDeathKernel, ParallelTempering, ParameterBlock, Target
+from .algorithms import (
+    RJMCMC,
+    RWMH,
+    BirthDeathKernel,
+    ParallelTempering,
+    ParameterBlock,
+    ResidualBirths,
+    Target,
+)
 from .driver import Schedule, Step
 from .ensemble import EnsembleResult, EnsembleRunner, derive_seeds, load_ensembles, spread_across_k
 from .experiment import Experiment, ExperimentSet
@@ -89,7 +97,8 @@ _BLOCK = {
                 "width": "absolute", "fraction_par": 0.0, "fraction_perp": 0.0,
                 "floor": 0.0, "prior": "gaussian", "n_sigma": 5.0,
                 "redraw_unoccupied": False},
-    "rjmcmc": {"k_max": _REQUIRED, "birth_prob": 0.5},
+    "rjmcmc": {"k_max": _REQUIRED, "birth_prob": 0.5, "births": "uniform",
+               "birth_mix": 0.2, "birth_sharpness": 1.0},
     "tempering": {"n_replicas": 6, "inner": "sites", "inner_steps": None,
                   "radius": 5.0, "swap": "random", "persistent": False},
 }
@@ -205,6 +214,10 @@ class RunConfig:
                 _check_offsets(block, memory, where)
             if block["algorithm"] == "tempering":
                 _check_inner(block, blocks, where)
+            if block["algorithm"] == "rjmcmc" and block["births"] not in ("uniform",
+                                                                         "residual"):
+                raise ValueError(f"{where}: births must be 'uniform' or 'residual', "
+                                 f"got {block['births']!r}")
         if sections["data"]["mode"] not in ("simulate", "file"):
             raise ValueError(
                 f"data.mode must be 'simulate' or 'file', "
@@ -336,9 +349,13 @@ class RunConfig:
         if name == "offsets":
             return Step(self._offsets(spec, site_table), n_steps)
         if name == "rjmcmc":
+            births = (None if spec["births"] == "uniform" else
+                      ResidualBirths(mix=float(spec["birth_mix"]),
+                                     sharpness=float(spec["birth_sharpness"])))
             return Step(RJMCMC(ParameterBlock("sites"),
                                BirthDeathKernel(k_max=int(spec["k_max"]),
-                                                birth_prob=spec["birth_prob"])),
+                                                birth_prob=spec["birth_prob"]),
+                               births=births),
                         n_steps)
         names = _inner_names(spec)
         counts = spec["inner_steps"] or [1] * len(names)

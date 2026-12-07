@@ -73,4 +73,11 @@ def chi_square_p(trace, burn, thin):
     counts = np.zeros(len(cfg))
     for kk, row in zip(k, sites):
         counts[index[frozenset(int(x) for x in row[:kk])]] += 1
-    return stats.chisquare(counts, p * counts.sum()).pvalue, counts
+    # Pool every cell expected fewer than 5 times into one (the usual validity
+    # rule for the chi-square approximation): a single visit to a configuration
+    # expected 0.002 times otherwise dominates the statistic.
+    expected = p * counts.sum()
+    rare = expected < 5
+    obs = np.append(counts[~rare], counts[rare].sum())
+    exp = np.append(expected[~rare], expected[rare].sum())
+    return stats.chisquare(obs, exp).pvalue, counts

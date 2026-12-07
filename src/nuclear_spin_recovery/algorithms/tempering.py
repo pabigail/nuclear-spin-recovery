@@ -4,6 +4,28 @@ J replicas run at inverse temperatures beta_j = 2^-j, zero-indexed so replica 0
 is the cold chain sampling the true posterior.  Hot replicas exist to carry
 configurations across barriers; only the cold chain is retained.  See
 docs/model-specification.md Sec. 8.4.
+
+Two options decide how well the hot rungs can do that job.
+
+``swap`` is which rungs exchange.  ``"random"`` (the original) proposes one
+uniformly random pair per step; on a geometric ladder most such pairs are far
+apart in temperature, and those swaps are almost never accepted.  ``"adjacent"``
+proposes one random neighbouring pair.  ``"even_odd"`` alternates between all
+even pairs (0,1), (2,3), ... and all odd pairs (1,2), (3,4), ... on successive
+steps, the deterministic even-odd scheme of Okabe et al. (2001), studied as
+non-reversible parallel tempering by Syed et al. (2022): a configuration can
+then travel the whole ladder in J steps instead of diffusing over ~J^2.  Each
+swap set is a composition of independent Metropolis exchanges of disjoint
+pairs, so every step leaves the joint (product) distribution invariant.
+
+``persistent`` keeps the hot rungs from one call of :meth:`run` to the next.
+Without it each call starts every rung from the cold state, so a schedule
+that interleaves a 40-step tempering block with other blocks restarts its hot
+rungs every cycle and they never wander further than 40 steps.  With it the
+hot rungs are auxiliary variables of an extended target, pi(x_0) times
+prod_j pi_beta_j(x_j); the other blocks of the schedule update x_0 alone and
+leave that target invariant, so the composition still samples pi on rung 0.
+The ladder is forgotten by :meth:`reset`, which a new chain must call.
 """
 
 from __future__ import annotations
@@ -26,9 +48,18 @@ class ParallelTempering(Algorithm):
     attempted.
     """
 
-    def __init__(self, inner, n_replicas=10, betas=None):
+    SWAPS = ("random", "adjacent", "even_odd")
+
+    def __init__(self, inner, n_replicas=10, betas=None, swap="random",
+                 persistent=False):
         self.inner = inner
         self.n_replicas = int(n_replicas)
+        if swap not in self.SWAPS:
+            raise ValueError(f"swap must be one of {list(self.SWAPS)}, got {swap!r}")
+        self.swap = swap
+        self.persistent = bool(persistent)
+        self._ladder = None
+        self._parity = 0
         betas = geometric_ladder(self.n_replicas) if betas is None else list(betas)
         if len(betas) != self.n_replicas:
             raise ValueError(
@@ -65,8 +96,10 @@ class ParallelTempering(Algorithm):
         return self.attempt_swap(state, target, rng)
 
     def reset(self):
-        """Clear the counters, the inner algorithms' too."""
+        """Clear the counters (the inner algorithms' too) and the kept ladder."""
         super().reset()
+        self._ladder = None
+        self._parity = 0
         for step in self.inner:
             step.algorithm.reset()
 
@@ -105,8 +138,14 @@ class ParallelTempering(Algorithm):
         """
         if self.n_replicas < 2:
             return state
-        a, b = (int(j) for j in rng.choice(self.n_replicas, size=2,
-                                           replace=False))
+        if self.swap == "random":
+            a, b = (int(j) for j in rng.choice(self.n_replicas, size=2,
+                                               replace=False))
+        elif self.swap == "adjacent":
+            a = int(rng.integers(self.n_replicas - 1))
+            b = a + 1
+        else:
+            return self._swap_even_odd(state, target, rng)
         untempered = target.log_prob(state, beta=1.0)
         log_alpha = (self.betas[a] - self.betas[b]) * (
             untempered[b] - untempered[a])
@@ -124,6 +163,40 @@ class ParallelTempering(Algorithm):
         out.occupied[[a, b]] = out.occupied[[b, a]]
         return out
 
+    def _swap_even_odd(self, state, target, rng):
+        """Attempt every pair of one parity at once; the parity alternates per call."""
+        untempered = target.log_prob(state, beta=1.0)
+        pairs = range(self._parity, self.n_replicas - 1, 2)
+        self._parity = 1 - self._parity
+        out = state
+        for a in pairs:
+            b = a + 1
+            log_alpha = (self.betas[a] - self.betas[b]) * (untempered[b] - untempered[a])
+            accepted = bool(np.log(rng.uniform()) < log_alpha)
+            self.last_swap = (a, b, accepted)
+            self._count(f"swap_{a}_{b}_proposed")
+            self._count(f"swap_{a}_{b}_accepted", accepted)
+            if accepted:
+                if out is state:
+                    out = state.copy()
+                for name in out.replica_fields():
+                    arr = getattr(out, name)
+                    arr[[a, b]] = arr[[b, a]]
+                out.occupied[[a, b]] = out.occupied[[b, a]]
+        return out
+
+    def _start_ladder(self, state):
+        """The ladder a call starts from: kept hot rungs under a new cold one, or fresh."""
+        kept = self._ladder
+        if (self.persistent and kept is not None
+                and kept.n_exp == state.n_exp and kept.k_max == state.k_max
+                and kept.n_sites == state.n_sites
+                and kept.has_site_memory == state.has_site_memory):
+            ladder = kept.copy()
+            _implant(ladder, 0, state)
+            return ladder
+        return state.expand_replicas(self.n_replicas)
+
     def run(self, state, target, rng, n_steps, trace=None, beta=1.0):
         """Expand to the ladder, advance, then collapse to the cold chain.
 
@@ -131,12 +204,14 @@ class ParallelTempering(Algorithm):
         every step would restart the hot rungs from the cold one each time,
         which is exactly the exploration the ladder exists to accumulate.
         """
-        ladder = state.expand_replicas(self.n_replicas)
+        ladder = self._start_ladder(state)
         for _ in range(int(n_steps)):
             ladder = self.step(ladder, target, rng)
             if trace is not None:
                 cold = ladder.collapse_to_cold()
                 trace.append(cold, target.log_prob(cold, beta=1.0), self.label)
+        if self.persistent:
+            self._ladder = ladder.copy()
         return ladder.collapse_to_cold()
 
 

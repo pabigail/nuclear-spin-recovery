@@ -433,3 +433,40 @@ def test_nothing_in_this_module_submits_anything():
               and isinstance(node.func, ast.Attribute)}
     for forbidden in ("system", "popen", "spawnl", "check_call", "run"):
         assert forbidden not in called, f"config.py calls {forbidden}()"
+
+
+# --------------------------------------------------------------------------
+# tempering options: swap scheme and persistent ladder
+# --------------------------------------------------------------------------
+
+_PT_BLOCK = """[[schedule]]
+algorithm = "tempering"
+n_steps = 4
+n_replicas = 4
+inner = ["sites", "rjmcmc"]
+{extra}
+
+[ensemble]"""
+
+
+def test_tempering_swap_and_persistence_reach_the_sampler(toml_path, nv2_path):
+    from nuclear_spin_recovery import SiteTable
+    cfg = RunConfig.from_toml(toml_path(replace={"[ensemble]": _PT_BLOCK.format(
+        extra='swap = "even_odd"\npersistent = true')}))
+    block = next(b for b in cfg.schedule if b["algorithm"] == "tempering")
+    assert block["swap"] == "even_odd" and block["persistent"] is True
+    table = SiteTable.from_ivady_file(nv2_path, strong_thresh=750.0, weak_thresh=5.0)
+    pt = cfg.build_schedule(table).steps[-1].algorithm
+    assert pt.swap == "even_odd" and pt.persistent
+
+
+def test_tempering_defaults_keep_the_original_behaviour(toml_path):
+    cfg = RunConfig.from_toml(toml_path(replace={"[ensemble]": _PT_BLOCK.format(extra="")}))
+    block = next(b for b in cfg.schedule if b["algorithm"] == "tempering")
+    assert block["swap"] == "random" and block["persistent"] is False
+
+
+def test_tempering_unknown_swap_raises(toml_path):
+    with pytest.raises(ValueError, match="swap"):
+        RunConfig.from_toml(toml_path(replace={"[ensemble]": _PT_BLOCK.format(
+            extra='swap = "sideways"')}))

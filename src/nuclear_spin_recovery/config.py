@@ -91,7 +91,7 @@ _BLOCK = {
                 "redraw_unoccupied": False},
     "rjmcmc": {"k_max": _REQUIRED, "birth_prob": 0.5},
     "tempering": {"n_replicas": 6, "inner": "sites", "inner_steps": None,
-                  "radius": 5.0},
+                  "radius": 5.0, "swap": "random", "persistent": False},
 }
 
 #: Whose an offset is: the spin's, travelling with it, or the site's, staying
@@ -346,7 +346,9 @@ class RunConfig:
             Step(self._inner(inner_name, spec, site_table), int(count))
             for inner_name, count in zip(names, counts, strict=True)])
         return Step(ParallelTempering(inner,
-                                      n_replicas=int(spec["n_replicas"])),
+                                      n_replicas=int(spec["n_replicas"]),
+                                      swap=str(spec["swap"]),
+                                      persistent=bool(spec["persistent"])),
                     n_steps)
 
     @staticmethod
@@ -434,6 +436,10 @@ def _check_inner(block, blocks, where):
             raise ValueError(
                 f"{where}: inner names {name!r}, but there is no [[schedule]] "
                 f"block with that algorithm to take its settings from")
+    if block["swap"] not in ParallelTempering.SWAPS:
+        raise ValueError(
+            f"{where}: swap must be one of {list(ParallelTempering.SWAPS)}, "
+            f"got {block['swap']!r}")
     steps = block["inner_steps"]
     if steps is not None and (len(steps) != len(names)
                               or any(int(n) < 1 for n in steps)):

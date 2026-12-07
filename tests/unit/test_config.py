@@ -494,3 +494,25 @@ def test_rjmcmc_unknown_births_raises(toml_path):
         RunConfig.from_toml(toml_path(replace={
             "k_max = 16\n\n[[schedule]]\nalgorithm = \"sites\"":
             "k_max = 16\nbirths = \"psychic\"\n\n[[schedule]]\nalgorithm = \"sites\""}))
+# coupling-space walk
+# --------------------------------------------------------------------------
+
+def test_coupling_walk_block_builds(toml_path, nv2_path):
+    from nuclear_spin_recovery import CouplingWalk, SiteTable
+    cfg = RunConfig.from_toml(toml_path(replace={"[ensemble]": (
+        '[[schedule]]\nalgorithm = "coupling_walk"\nn_steps = 5\nradius = 1.0\n\n[ensemble]')}))
+    table = SiteTable.from_ivady_file(nv2_path, strong_thresh=750.0, weak_thresh=5.0)
+    walk = cfg.build_schedule(table).steps[-1].algorithm
+    assert isinstance(walk, CouplingWalk)
+    assert walk.proposal.neighbors.radius == 1.0
+
+
+def test_coupling_walk_can_run_inside_tempering(toml_path, nv2_path):
+    from nuclear_spin_recovery import SiteTable
+    cfg = RunConfig.from_toml(toml_path(replace={"[ensemble]": (
+        '[[schedule]]\nalgorithm = "coupling_walk"\nn_steps = 5\n\n'
+        '[[schedule]]\nalgorithm = "tempering"\nn_steps = 2\nn_replicas = 3\n'
+        'inner = ["sites", "coupling_walk"]\n\n[ensemble]')}))
+    table = SiteTable.from_ivady_file(nv2_path, strong_thresh=750.0, weak_thresh=5.0)
+    pt = cfg.build_schedule(table).steps[-1].algorithm
+    assert [s.algorithm.label for s in pt.inner] == ["rwmh:sites", "coupling_walk:sites"]

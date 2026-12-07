@@ -9,6 +9,7 @@ from .algorithms import (
     ParameterBlock,
     Target,
     geometric_ladder,
+    CouplingWalk,
     ResidualBirths,
     site_gains,
 )
@@ -54,7 +55,7 @@ from .ensemble import (
 )
 from .experiment import TAU_UNITS, Experiment, ExperimentSet
 from .lattice import SiteTable, read_hyperfine_table, secular_components
-from .neighbors import NeighborIndex
+from .neighbors import CouplingNeighborIndex, NeighborIndex
 from .proposals import (
     ContinuousReflected,
     DiscreteLatticeWalk,
@@ -109,6 +110,8 @@ __all__ = [
     "BirthDeathKernel",
     "CandidateDesign",
     "ContinuousReflected",
+    "CouplingNeighborIndex",
+    "CouplingWalk",
     "DEFAULT_QOS",
     "DecouplingScaling",
     "DesignResult",

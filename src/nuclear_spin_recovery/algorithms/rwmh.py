@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import Algorithm
+from .base import Algorithm, ParameterBlock
 
 
 class RWMH(Algorithm):
@@ -129,3 +129,19 @@ class RWMH(Algorithm):
             getattr(out, name)[accept] = getattr(proposed, name)[accept]
         out.occupied[accept] = proposed.occupied[accept]
         return out
+
+
+class CouplingWalk(RWMH):
+    """The lattice walk over a :class:`~..neighbors.CouplingNeighborIndex`.
+
+    Identical mechanics to a ``sites`` walk (the occupancy-aware proposal ratio
+    included); only the neighbourhood differs, and so does the label, so its
+    acceptance is reported apart from the spatial walk's.
+    """
+
+    def __init__(self, proposal):
+        super().__init__(ParameterBlock("sites"), proposal)
+
+    @property
+    def label(self) -> str:
+        return "coupling_walk:sites"

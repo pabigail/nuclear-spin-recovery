@@ -23,14 +23,22 @@ from pathlib import Path
 
 import numpy as np
 
-from .algorithms import RJMCMC, RWMH, BirthDeathKernel, ParallelTempering, ParameterBlock, Target
+from .algorithms import (
+    RJMCMC,
+    RWMH,
+    BirthDeathKernel,
+    CouplingWalk,
+    ParallelTempering,
+    ParameterBlock,
+    Target,
+)
 from .driver import Schedule, Step
 from .ensemble import EnsembleResult, EnsembleRunner, derive_seeds, load_ensembles, spread_across_k
 from .experiment import Experiment, ExperimentSet
 from .forward import AnalyticCCE1, StretchedExponential
 from .lattice import SiteTable
 from .likelihood import GaussianL2
-from .neighbors import NeighborIndex
+from .neighbors import CouplingNeighborIndex, NeighborIndex
 from .proposals import (
     ContinuousReflected,
     DiscreteLatticeWalk,
@@ -44,7 +52,7 @@ from .state import State
 #: ignored: on a cluster the run would complete and quietly sample the wrong
 #: model.
 KNOWN_ALGORITHMS = ("sites", "lam", "n_stretch", "sigma", "offsets",
-                    "rjmcmc", "tempering")
+                    "rjmcmc", "tempering", "coupling_walk")
 
 #: Perlmutter defaults, from the allocation.  Overridable per call.
 PERLMUTTER_ACCOUNT = "m5305"
@@ -90,6 +98,7 @@ _BLOCK = {
                 "floor": 0.0, "prior": "gaussian", "n_sigma": 5.0,
                 "redraw_unoccupied": False},
     "rjmcmc": {"k_max": _REQUIRED, "birth_prob": 0.5},
+    "coupling_walk": {"radius": 1.5, "scale": 5.0},
     "tempering": {"n_replicas": 6, "inner": "sites", "inner_steps": None,
                   "radius": 5.0},
 }
@@ -335,6 +344,11 @@ class RunConfig:
                                                  upper=spec["upper"])), n_steps)
         if name == "offsets":
             return Step(self._offsets(spec, site_table), n_steps)
+        if name == "coupling_walk":
+            index = CouplingNeighborIndex(site_table.a_par, site_table.a_perp,
+                                          radius=float(spec["radius"]),
+                                          scale=float(spec["scale"]))
+            return Step(CouplingWalk(DiscreteLatticeWalk(index)), n_steps)
         if name == "rjmcmc":
             return Step(RJMCMC(ParameterBlock("sites"),
                                BirthDeathKernel(k_max=int(spec["k_max"]),

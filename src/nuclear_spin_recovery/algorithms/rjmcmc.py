@@ -93,17 +93,27 @@ class BirthDeathKernel:
 
 
 class RJMCMC(Algorithm):
-    """Trans-dimensional moves over the number of spins."""
+    """Trans-dimensional moves over the number of spins.
 
-    def __init__(self, block, kernel):
+    ``births`` chooses where a birth lands: ``None`` uniformly among the free
+    sites (the original kernel), or a :class:`~.informed.ResidualBirths`, which
+    prefers sites that would improve the fit and corrects the acceptance ratio
+    for it, in deaths as well as births.
+    """
+
+    def __init__(self, block, kernel, births=None):
         self.block = block
         self.kernel = kernel
+        self.births = births
 
     def step(self, state, target, rng, beta=1.0):
         current_lp = target.log_prob(state, beta=beta)
         proposed = state.copy()
         log_ratio = np.zeros(state.n_replicas)
         moves = [None] * state.n_replicas
+        informed = self.births is not None
+        gains = None
+        dead_site = np.full(state.n_replicas, -1)
 
         for r in range(state.n_replicas):
             free = np.flatnonzero(~proposed.occupied[r])
@@ -113,9 +123,30 @@ class RJMCMC(Algorithm):
             moves[r] = move
             log_ratio[r] = self.kernel.log_ratio(int(proposed.k[r]), move, free.size)
             if move == "birth":
-                self._birth(proposed, r, int(rng.choice(free)))
+                if informed:
+                    if gains is None:
+                        gains = self.births.gains(target, state, beta)
+                    log_q = self.births.log_q(gains[r], free)
+                    pick = int(np.searchsorted(np.cumsum(np.exp(log_q)),
+                                               rng.uniform() * np.exp(log_q).sum()))
+                    pick = min(pick, free.size - 1)
+                    log_ratio[r] -= np.log(free.size) + log_q[pick]
+                    self._birth(proposed, r, int(free[pick]))
+                else:
+                    self._birth(proposed, r, int(rng.choice(free)))
             else:
-                self._death(proposed, r, int(rng.integers(proposed.k[r])))
+                slot = int(rng.integers(proposed.k[r]))
+                dead_site[r] = int(proposed.site_idx[r, slot])
+                self._death(proposed, r, slot)
+
+        if informed and np.any(dead_site >= 0):
+            # the reverse of each death is a birth into the post-death state
+            post = self.births.gains(target, proposed, beta)
+            for r in np.flatnonzero(dead_site >= 0):
+                free = np.flatnonzero(~proposed.occupied[r])
+                log_q = self.births.log_q(post[r], free)
+                where = int(np.flatnonzero(free == dead_site[r])[0])
+                log_ratio[r] += np.log(free.size) + log_q[where]
 
         proposed_lp = target.log_prob(proposed, beta=beta)
         accept = np.log(rng.uniform(size=state.n_replicas)) < (

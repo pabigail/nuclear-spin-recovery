@@ -9,6 +9,8 @@ from .algorithms import (
     ParameterBlock,
     Target,
     geometric_ladder,
+    ResidualBirths,
+    site_gains,
 )
 from .config import (
     DEFAULT_QOS,
@@ -142,6 +144,7 @@ __all__ = [
     "RJMCMC",
     "RWMH",
     "RelaxedCouplings",
+    "ResidualBirths",
     "RunConfig",
     "SUPPORTED_ISOTOPES",
     "Schedule",
@@ -189,6 +192,7 @@ __all__ = [
     "simulate_coherence",
     "simulate_dataset",
     "single_spin_modulation",
+    "site_gains",
     "spread_across_k",
     "submission_script",
     "summarize",

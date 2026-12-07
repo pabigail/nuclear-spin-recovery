@@ -433,3 +433,30 @@ def test_nothing_in_this_module_submits_anything():
               and isinstance(node.func, ast.Attribute)}
     for forbidden in ("system", "popen", "spawnl", "check_call", "run"):
         assert forbidden not in called, f"config.py calls {forbidden}()"
+
+
+# --------------------------------------------------------------------------
+# residual-informed births
+# --------------------------------------------------------------------------
+
+def test_rjmcmc_births_reach_the_sampler(toml_path, nv2_path):
+    from nuclear_spin_recovery import ResidualBirths, SiteTable
+    cfg = RunConfig.from_toml(toml_path(replace={
+        "k_max = 16\n\n[[schedule]]\nalgorithm = \"sites\"":
+        "k_max = 16\nbirths = \"residual\"\nbirth_mix = 0.3\n\n[[schedule]]\nalgorithm = \"sites\""}))
+    table = SiteTable.from_ivady_file(nv2_path, strong_thresh=750.0, weak_thresh=5.0)
+    rj = cfg.build_schedule(table).steps[0].algorithm
+    assert isinstance(rj.births, ResidualBirths) and rj.births.mix == 0.3
+
+
+def test_rjmcmc_births_default_to_uniform(config, nv2_path):
+    from nuclear_spin_recovery import SiteTable
+    table = SiteTable.from_ivady_file(nv2_path, strong_thresh=750.0, weak_thresh=5.0)
+    assert config.build_schedule(table).steps[0].algorithm.births is None
+
+
+def test_rjmcmc_unknown_births_raises(toml_path):
+    with pytest.raises(ValueError, match="births"):
+        RunConfig.from_toml(toml_path(replace={
+            "k_max = 16\n\n[[schedule]]\nalgorithm = \"sites\"":
+            "k_max = 16\nbirths = \"psychic\"\n\n[[schedule]]\nalgorithm = \"sites\""}))

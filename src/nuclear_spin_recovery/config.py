@@ -30,7 +30,10 @@ from .algorithms import (
     CouplingWalk,
     ParallelTempering,
     ParameterBlock,
+    OffsetPeaks,
     ResidualBirths,
+    SiteSelector,
+    StrongJump,
     Target,
 )
 from .driver import Schedule, Step
@@ -53,7 +56,7 @@ from .state import State
 #: ignored: on a cluster the run would complete and quietly sample the wrong
 #: model.
 KNOWN_ALGORITHMS = ("sites", "lam", "n_stretch", "sigma", "offsets",
-                    "rjmcmc", "tempering", "coupling_walk")
+                    "rjmcmc", "tempering", "coupling_walk", "strong_jump")
 
 #: Perlmutter defaults, from the allocation.  Overridable per call.
 PERLMUTTER_ACCOUNT = "m5305"
@@ -101,6 +104,10 @@ _BLOCK = {
     "rjmcmc": {"k_max": _REQUIRED, "birth_prob": 0.5, "births": "uniform",
                "birth_mix": 0.2, "birth_sharpness": 1.0},
     "coupling_walk": {"radius": 1.5, "scale": 5.0},
+    "strong_jump": {"a_min": 100.0, "m_max": 0, "merge_prob": 0.5, "grid_sigma": 4.0,
+                    "grid_step": 1.0, "n_seeds": 12, "n_peaks": 6, "peak_sd": 0.25,
+                    "mix": 0.2, "sharpness": 0.01, "select_exp": "fewest",
+                    "select_step": 4.0, "select_rank_scale": 5.0, "select_mix": 0.1},
     "tempering": {"n_replicas": 6, "inner": "sites", "inner_steps": None,
                   "radius": 5.0, "swap": "random", "persistent": False},
 }
@@ -355,6 +362,8 @@ class RunConfig:
                                           radius=float(spec["radius"]),
                                           scale=float(spec["scale"]))
             return Step(CouplingWalk(DiscreteLatticeWalk(index)), n_steps)
+        if name == "strong_jump":
+            return Step(self._strong_jump(spec, site_table), n_steps)
         if name == "rjmcmc":
             births = (None if spec["births"] == "uniform" else
                       ResidualBirths(mix=float(spec["birth_mix"]),
@@ -389,6 +398,26 @@ class RunConfig:
             proposal = GaussianOffset(radius=spec["radius"], scale=spec["scale"],
                                       bound=spec["bound"])
         return RWMH(ParameterBlock("offsets"), proposal)
+
+    def _strong_jump(self, spec, site_table):
+        """Merge / split of strong spins, with the offset prior of the offsets block."""
+        source = next((b for b in self.schedule if b["algorithm"] == "offsets"), None)
+        if source is None or source["width"] != "site":
+            raise ValueError("strong_jump needs an offsets block with width = 'site': "
+                             "it draws offsets from, and scores them against, that prior")
+        prior = self._offsets(source, site_table).proposal
+        mag = np.hypot(site_table.a_par, site_table.a_perp)
+        peaks = OffsetPeaks(prior, grid_sigma=spec["grid_sigma"], grid_step=spec["grid_step"],
+                            n_seeds=spec["n_seeds"], n_peaks=spec["n_peaks"],
+                            peak_sd=spec["peak_sd"], mix=spec["mix"],
+                            sharpness=spec["sharpness"])
+        selector = SiteSelector(prior, exp=spec["select_exp"], step=spec["select_step"],
+                                grid_sigma=spec["grid_sigma"],
+                                rank_scale=spec["select_rank_scale"], mix=spec["select_mix"])
+        return StrongJump(np.flatnonzero(mag >= float(spec["a_min"])),
+                          k_max=int(self.state["k_max"]), peaks=peaks,
+                          m_max=int(spec["m_max"]), merge_prob=float(spec["merge_prob"]),
+                          selector=selector)
 
     def _inner(self, name, spec, site_table):
         """One algorithm of a tempering block's inner schedule.

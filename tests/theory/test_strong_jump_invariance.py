@@ -33,6 +33,7 @@ from nuclear_spin_recovery import (
     GaussianL2,
     HybridDriver,
     OffsetPeaks,
+    RemovalWeights,
     ParameterBlock,
     Schedule,
     SiteScaledOffset,
@@ -145,13 +146,14 @@ def exact_offset_cdf(site, component):
     return lambda v: np.interp(v, x, cdf)
 
 
-def run(seed, n_steps, m_max, with_births):
+def run(seed, n_steps, m_max, with_births, removal=None):
     prior = _prior()
     jump = StrongJump(CANDIDATES, K_MAX,
                       OffsetPeaks(prior, grid_sigma=4.0, grid_step=0.5, peak_sd=0.5,
                                   mix=0.3, sharpness=0.5),
                       m_max=m_max, merge_prob=0.4,
-                      selector=SiteSelector(prior, step=1.0, rank_scale=1.0, mix=0.2))
+                      selector=SiteSelector(prior, step=1.0, rank_scale=1.0, mix=0.2),
+                      removal=removal)
     offsets = RWMH(ParameterBlock("offsets"), prior)
     steps = [Step(jump, 1), Step(offsets, 3)]
     if with_births:
@@ -194,10 +196,18 @@ def offsets_of(trace, site, burn, thin):
 # and 0.70 at thin 200, with every offset KS test passing).  The offsets are
 # slower still: at m_max = 0, thin 20 gives KS p-values down to 4e-4 on chains
 # whose thin-100 p-values are all above 0.16, on two seeds.
-@pytest.mark.parametrize("m_max,with_births,n_steps,thin", [
-    (0, True, 200_000, 100), (2, False, 300_000, 150), (2, True, 200_000, 100)])
-def test_merge_split_reproduces_the_exact_law(m_max, with_births, n_steps, thin):
-    trace, jump = run(seed=7 + m_max, n_steps=n_steps, m_max=m_max, with_births=with_births)
+# Informed removal at scale 0.2, mix 0.02: the toy's leave-one-out terms differ
+# by a few nats, so the weights are far from uniform.  At scale 2 they are
+# close enough to uniform that scoring D as uniform still passed (p 0.58); at
+# 0.2 it fails at p < 1e-7 on two seeds (test_the_removal_check_can_fail).
+@pytest.mark.parametrize("m_max,with_births,n_steps,thin,removal", [
+    (0, True, 200_000, 100, None), (2, False, 300_000, 150, None),
+    (2, True, 200_000, 100, None), (2, False, 300_000, 150, RemovalWeights(0.2, 0.02)),
+    (2, True, 200_000, 100, RemovalWeights(0.2, 0.02))],
+    ids=["m0", "m2", "m2-births", "m2-informed", "m2-informed-births"])
+def test_merge_split_reproduces_the_exact_law(m_max, with_births, n_steps, thin, removal):
+    trace, jump = run(seed=7 + m_max, n_steps=n_steps, m_max=m_max, with_births=with_births,
+                      removal=removal)
     assert jump.stats.get("merge_accepted", 0) > 500 and jump.stats.get("split_accepted", 0) > 500
     assert occupancy_p(trace, 5_000, thin) > P_MIN
     for site in CANDIDATES:
@@ -257,3 +267,22 @@ def test_offset_gains_closed_form_matches_likelihood_differences():
         s.set_offset(0, 1, 0, o_par[i])
         s.set_offset(0, 1, 1, o_perp[i])
         assert np.isclose(g[i], target.log_prob(s, beta=0.7)[0] - lp0, rtol=1e-8, atol=1e-6)
+
+
+def test_the_removal_check_can_fail():
+    """Scoring an informed removal as if it were uniform must fail."""
+    class AsIfUniform(RemovalWeights):
+        @staticmethod
+        def log_q(w, idx):
+            return -np.log(comb(len(w), len(idx))) if idx else 0.0
+    trace, _ = run(seed=11, n_steps=300_000, m_max=2, with_births=False,
+                   removal=AsIfUniform(0.2, 0.02))
+    assert occupancy_p(trace, 5_000, 150) < 1e-6
+
+
+def test_removal_set_probability_sums_to_one():
+    w = np.array([0.5, 0.2, 0.2, 0.1])
+    from itertools import combinations
+    for m in (1, 2, 3):
+        tot = sum(np.exp(RemovalWeights.log_q(w, c)) for c in combinations(range(4), m))
+        assert np.isclose(tot, 1.0)

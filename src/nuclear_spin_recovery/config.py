@@ -31,6 +31,7 @@ from .algorithms import (
     ParallelTempering,
     ParameterBlock,
     OffsetPeaks,
+    RemovalWeights,
     ResidualBirths,
     SiteSelector,
     StrongJump,
@@ -107,7 +108,8 @@ _BLOCK = {
     "strong_jump": {"a_min": 100.0, "m_max": 0, "merge_prob": 0.5, "grid_sigma": 4.0,
                     "grid_step": 1.0, "n_seeds": 12, "n_peaks": 6, "peak_sd": 0.25,
                     "mix": 0.2, "sharpness": 0.01, "select_exp": "fewest",
-                    "select_step": 4.0, "select_rank_scale": 5.0, "select_mix": 0.1},
+                    "select_step": 4.0, "select_rank_scale": 5.0, "select_mix": 0.1,
+                    "removal": "uniform", "removal_scale": 10.0, "removal_mix": 0.2},
     "tempering": {"n_replicas": 6, "inner": "sites", "inner_steps": None,
                   "radius": 5.0, "swap": "random", "persistent": False},
 }
@@ -417,7 +419,17 @@ class RunConfig:
         return StrongJump(np.flatnonzero(mag >= float(spec["a_min"])),
                           k_max=int(self.state["k_max"]), peaks=peaks,
                           m_max=int(spec["m_max"]), merge_prob=float(spec["merge_prob"]),
-                          selector=selector)
+                          selector=selector, removal=self._removal(spec))
+
+    @staticmethod
+    def _removal(spec):
+        """Which spins a merge removes: "uniform", or "informed" (RemovalWeights)."""
+        if spec["removal"] == "uniform":
+            return None
+        if spec["removal"] == "informed":
+            return RemovalWeights(scale=spec["removal_scale"], mix=spec["removal_mix"])
+        raise ValueError(f"strong_jump removal must be 'uniform' or 'informed', "
+                         f"got {spec['removal']!r}")
 
     def _inner(self, name, spec, site_table):
         """One algorithm of a tempering block's inner schedule.

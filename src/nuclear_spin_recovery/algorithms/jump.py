@@ -16,8 +16,9 @@ The state carries site memory: every site has an offset, live or remembered,
 with the site's offset prior.  Occupancy changes do not change the dimension, so
 no Jacobian appears; the new offset is an ordinary independence-type draw.
 
-**Merge** x -> x'.  Draw m uniformly from {0, ..., min(m_max, k)}; remove a
-uniform m-subset D of the live spins, giving y = x minus D; pick a strong
+**Merge** x -> x'.  Draw m uniformly from {0, ..., min(m_max, k)}; remove an
+m-subset D of the live spins (uniform, or weighted toward the spins x needs least:
+:class:`RemovalWeights`), giving y = x minus D; pick a strong
 candidate site t not occupied in x, uniformly; draw a new offset o' for t from
 q_t(. | y); x' = y plus t at o'.  With m = 0 this is a birth of a strong spin at
 a data-chosen coupling; with m > 0 the new spin replaces m others.
@@ -39,7 +40,9 @@ phi_t, the merge acceptance is
           + log p_split - log p_merge                                move choice
           + log |C free in x| - log |C occupied in x'|               choice of t
           + log P_split(m | k') - log P_merge(m | k)                 choice of m
-          + log C(k, m) - log C(n - k', m)                           choice of D, E
+          - log q(D | x) - log C(n - k', m)                          choice of D, E
+
+with q(D | x) = 1 / C(k, m) for uniform removal
 
 and the split's is its negative with the roles exchanged.  o is the offset t
 remembered in x.  An offset outside the prior's support makes the proposal a
@@ -117,10 +120,10 @@ def _base_terms(target, state, r, exp=None):
     return pts, c * rho * h, c * h * h
 
 
-def _row(state, r):
-    """A one-replica copy of replica ``r``."""
+def _row(state, r, times=1):
+    """A copy of replica ``r`` alone (``times`` identical replicas of it)."""
     out = state.copy()
-    keep = np.array([r])
+    keep = np.full(times, r)
     for name in out.replica_fields():
         setattr(out, name, getattr(out, name)[keep])
     out._occupied = out._occupied[keep]
@@ -270,11 +273,77 @@ class SiteSelector:
         return np.log((1.0 - self.mix) * soft + self.mix / n)
 
 
+class RemovalWeights:
+    """q(D | x): which m live spins a merge removes, informed by the data.
+
+    Each live spin i of x is scored by the tempered log-likelihood of x without
+    it, s_i = beta * log L(x minus i): a spurious spin costs little to drop, a
+    real strong one costs a great deal.  The spins are drawn one at a time
+    without replacement with fixed weights
+
+        w_i = (1 - mix) * softmax(s / scale)_i + mix / k,
+
+    and the probability of the unordered set D sums over its orderings.  The
+    weights depend on x alone, which the split rebuilds exactly (offsets of the
+    spins it adds come from site memory), so the same q is evaluated forward
+    and back.  The scores enter through a softmax, not ranks, so rounding
+    differences between slot orders cannot change them discontinuously.
+    """
+
+    def __init__(self, scale=10.0, mix=0.2):
+        self.scale = float(scale)
+        self.mix = float(mix)
+        if not 0.0 < self.mix <= 1.0:
+            raise ValueError(f"mix must be in (0, 1], got {mix}")
+        if self.scale <= 0.0:
+            raise ValueError("scale must be positive")
+
+    def weights(self, target, state, r, beta=1.0):
+        """(sites, w): the live sites of replica ``r`` and their draw weights."""
+        k = int(state.k[r])
+        sites = np.array(state.site_idx[r, :k], int)
+        if self.mix == 1.0 or k <= 1:
+            return sites, np.full(k, 1.0 / max(k, 1))
+        loo = _row(state, r, times=k)
+        for i in range(k):
+            loo.remove_spin(i, i)
+        z = np.asarray(target.log_prob(loo, beta=beta), float) / self.scale
+        soft = np.exp(z - logsumexp(z))
+        return sites, (1.0 - self.mix) * soft + self.mix / k
+
+    @staticmethod
+    def log_q(w, idx):
+        """log P(unordered set ``idx``) under sequential draws with weights ``w``."""
+        from itertools import permutations
+        idx = list(idx)
+        if not idx:
+            return 0.0
+        terms = []
+        for order in permutations(idx):
+            left, lp = 1.0, 0.0
+            for i in order:
+                lp += np.log(w[i]) - np.log(left)
+                left -= w[i]
+            terms.append(lp)
+        return float(logsumexp(terms))
+
+    @staticmethod
+    def draw(rng, w, m):
+        """``m`` distinct indices drawn sequentially with weights ``w``."""
+        w = np.array(w, float)
+        out = []
+        for _ in range(m):
+            i = int(rng.choice(w.size, p=w / w.sum()))
+            out.append(i)
+            w[i] = 0.0
+        return out
+
+
 class StrongJump(Algorithm):
     """Merge / split of a strong spin at a data-chosen coupling (module docstring)."""
 
     def __init__(self, candidates, k_max, peaks, m_max=0, merge_prob=0.5,
-                 log_prior_k=None, selector=None):
+                 log_prior_k=None, selector=None, removal=None):
         self.block = ParameterBlock("sites")
         self.candidates = np.asarray(candidates, int)
         self.k_max = int(k_max)
@@ -283,6 +352,7 @@ class StrongJump(Algorithm):
         self.merge_prob = float(merge_prob)
         self.log_prior_k = log_prior_k
         self.selector = selector if selector is not None else SiteSelector(peaks.prior, mix=1.0)
+        self.removal = removal          # None: D uniform among the live spins
         if not 0.0 < self.merge_prob < 1.0:
             raise ValueError("merge_prob must be in (0, 1): each direction needs the other")
         if self.candidates.size == 0:
@@ -305,7 +375,17 @@ class StrongJump(Algorithm):
             out += prior.log_prior(o[c], site=site, component=c)
         return out
 
-    def _merge_log_ratio(self, n, k, kp, m, log_p_t, n_cand_occ_xp, o_old, o_new, site, pk):
+    def _log_q_removal(self, target, state, r, beta, sites):
+        """log q(D | x) for the set of live ``sites`` of replica ``r`` (state = x)."""
+        k, m = int(state.k[r]), len(sites)
+        if self.removal is None:
+            return -_log_comb(k, m)
+        live, w = self.removal.weights(target, state, r, beta)
+        pos = {int(s): i for i, s in enumerate(live)}
+        return self.removal.log_q(w, [pos[int(s)] for s in sites])
+
+    def _merge_log_ratio(self, n, k, kp, m, log_p_t, n_cand_occ_xp, o_old, o_new, site, pk,
+                         log_q_d):
         """log A for merge x -> x' (excluding the likelihood, added by the caller)."""
         m_hi_merge = min(self.m_max, k)
         m_hi_split = min(self.m_max, self.k_max - kp + 1, n - kp)
@@ -315,7 +395,7 @@ class StrongJump(Algorithm):
                 + np.log((1.0 - self.merge_prob) / self.merge_prob)
                 - log_p_t - np.log(n_cand_occ_xp)
                 - np.log(m_hi_split + 1) + np.log(m_hi_merge + 1)
-                + _log_comb(k, m) - _log_comb(n - kp, m))
+                - log_q_d - _log_comb(n - kp, m))
 
     def step(self, state, target, rng, beta=1.0):
         if not state.has_site_memory:
@@ -356,7 +436,14 @@ class StrongJump(Algorithm):
         kp = k - m + 1
         if kp > self.k_max:
             return None, 0.0
-        slots = np.sort(rng.choice(k, m, replace=False))[::-1] if m else []
+        if self.removal is None or m == 0:
+            slots = np.sort(rng.choice(k, m, replace=False))[::-1] if m else []
+            log_q_d = -_log_comb(k, m)
+        else:
+            live, w = self.removal.weights(target, st, r, beta)
+            pick = self.removal.draw(rng, w, m)
+            slots = sorted(pick, reverse=True)       # live[i] sits in slot i
+            log_q_d = self.removal.log_q(w, pick)
         for s in slots:
             st.remove_spin(r, int(s))
         log_p = self.selector.log_p(target, st, r, free_c)
@@ -369,7 +456,8 @@ class StrongJump(Algorithm):
         st.set_offset(r, kp - 1, 0, o_new[0])
         st.set_offset(r, kp - 1, 1, o_new[1])
         n_occ_c = int(st.occupied[r, self.candidates].sum())
-        lr = self._merge_log_ratio(n, k, kp, m, float(log_p[i]), n_occ_c, o_old, o_new, t, pk)
+        lr = self._merge_log_ratio(n, k, kp, m, float(log_p[i]), n_occ_c, o_old, o_new, t, pk,
+                                   log_q_d)
         return "merge", lr
 
     def _split(self, st, target, rng, r, n, beta):
@@ -396,5 +484,7 @@ class StrongJump(Algorithm):
         for s in add:
             st.add_spin(r, int(s))
         k = kp - 1 + m
-        lr = -self._merge_log_ratio(n, k, kp, m, log_p_t, occ_c.size, o_old, o_cur, t, pk)
+        log_q_d = self._log_q_removal(target, st, r, beta, [int(a) for a in add]) if m else 0.0
+        lr = -self._merge_log_ratio(n, k, kp, m, log_p_t, occ_c.size, o_old, o_cur, t, pk,
+                                    log_q_d)
         return "split", lr

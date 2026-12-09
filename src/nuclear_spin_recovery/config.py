@@ -31,6 +31,7 @@ from .algorithms import (
     ParallelTempering,
     ParameterBlock,
     OffsetPeaks,
+    Relabel,
     RemovalWeights,
     ResidualBirths,
     SiteSelector,
@@ -57,7 +58,7 @@ from .state import State
 #: ignored: on a cluster the run would complete and quietly sample the wrong
 #: model.
 KNOWN_ALGORITHMS = ("sites", "lam", "n_stretch", "sigma", "offsets",
-                    "rjmcmc", "tempering", "coupling_walk", "strong_jump")
+                    "rjmcmc", "tempering", "coupling_walk", "strong_jump", "relabel")
 
 #: Perlmutter defaults, from the allocation.  Overridable per call.
 PERLMUTTER_ACCOUNT = "m5305"
@@ -111,6 +112,7 @@ _BLOCK = {
                     "select_step": 4.0, "select_rank_scale": 5.0, "select_mix": 0.1,
                     "removal": "uniform", "removal_scale": 10.0, "removal_mix": 0.2,
                     "order": "remove_first"},
+    "relabel": {"a_min": 0.0, "weights": "prior"},
     "tempering": {"n_replicas": 6, "inner": "sites", "inner_steps": None,
                   "radius": 5.0, "swap": "random", "persistent": False},
 }
@@ -367,6 +369,8 @@ class RunConfig:
             return Step(CouplingWalk(DiscreteLatticeWalk(index)), n_steps)
         if name == "strong_jump":
             return Step(self._strong_jump(spec, site_table), n_steps)
+        if name == "relabel":
+            return Step(self._relabel(spec, site_table), n_steps)
         if name == "rjmcmc":
             births = (None if spec["births"] == "uniform" else
                       ResidualBirths(mix=float(spec["birth_mix"]),
@@ -422,6 +426,18 @@ class RunConfig:
                           m_max=int(spec["m_max"]), merge_prob=float(spec["merge_prob"]),
                           selector=selector, removal=self._removal(spec),
                           order=spec["order"])
+
+    def _relabel(self, spec, site_table):
+        """Coupling-preserving host change, with the offset prior of the offsets block."""
+        source = next((b for b in self.schedule if b["algorithm"] == "offsets"), None)
+        if source is None or source["width"] != "site":
+            raise ValueError("relabel needs an offsets block with width = 'site': its "
+                             "prior says which sites can host a coupling")
+        if spec["weights"] not in Relabel.WEIGHTS:
+            raise ValueError(f"relabel weights must be one of {list(Relabel.WEIGHTS)}, "
+                             f"got {spec['weights']!r}")
+        return Relabel(self._offsets(source, site_table).proposal, site_table,
+                       a_min=float(spec["a_min"]), weights=spec["weights"])
 
     @staticmethod
     def _removal(spec):

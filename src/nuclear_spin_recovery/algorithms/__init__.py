@@ -3,6 +3,7 @@
 from .base import Algorithm, ParameterBlock, Target
 from .informed import ResidualBirths, site_gains
 from .jump import OffsetPeaks, RemovalWeights, SiteSelector, StrongJump, offset_gains
+from .relabel import Relabel
 from .rjmcmc import RJMCMC, BirthDeathKernel
 from .rwmh import RWMH, CouplingWalk
 from .tempering import ParallelTempering, geometric_ladder
@@ -10,6 +11,7 @@ from .tempering import ParallelTempering, geometric_ladder
 __all__ = [
     "RJMCMC",
     "RWMH",
+    "Relabel",
     "ResidualBirths",
     "SiteSelector",
     "OffsetPeaks",

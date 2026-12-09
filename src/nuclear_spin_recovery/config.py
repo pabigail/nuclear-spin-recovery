@@ -109,7 +109,8 @@ _BLOCK = {
                     "grid_step": 1.0, "n_seeds": 12, "n_peaks": 6, "peak_sd": 0.25,
                     "mix": 0.2, "sharpness": 0.01, "select_exp": "fewest",
                     "select_step": 4.0, "select_rank_scale": 5.0, "select_mix": 0.1,
-                    "removal": "uniform", "removal_scale": 10.0, "removal_mix": 0.2},
+                    "removal": "uniform", "removal_scale": 10.0, "removal_mix": 0.2,
+                    "order": "remove_first"},
     "tempering": {"n_replicas": 6, "inner": "sites", "inner_steps": None,
                   "radius": 5.0, "swap": "random", "persistent": False},
 }
@@ -419,7 +420,8 @@ class RunConfig:
         return StrongJump(np.flatnonzero(mag >= float(spec["a_min"])),
                           k_max=int(self.state["k_max"]), peaks=peaks,
                           m_max=int(spec["m_max"]), merge_prob=float(spec["merge_prob"]),
-                          selector=selector, removal=self._removal(spec))
+                          selector=selector, removal=self._removal(spec),
+                          order=spec["order"])
 
     @staticmethod
     def _removal(spec):

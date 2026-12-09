@@ -146,14 +146,14 @@ def exact_offset_cdf(site, component):
     return lambda v: np.interp(v, x, cdf)
 
 
-def run(seed, n_steps, m_max, with_births, removal=None):
+def run(seed, n_steps, m_max, with_births, removal=None, order="remove_first"):
     prior = _prior()
     jump = StrongJump(CANDIDATES, K_MAX,
                       OffsetPeaks(prior, grid_sigma=4.0, grid_step=0.5, peak_sd=0.5,
                                   mix=0.3, sharpness=0.5),
                       m_max=m_max, merge_prob=0.4,
                       selector=SiteSelector(prior, step=1.0, rank_scale=1.0, mix=0.2),
-                      removal=removal)
+                      removal=removal, order=order)
     offsets = RWMH(ParameterBlock("offsets"), prior)
     steps = [Step(jump, 1), Step(offsets, 3)]
     if with_births:
@@ -200,14 +200,20 @@ def offsets_of(trace, site, burn, thin):
 # by a few nats, so the weights are far from uniform.  At scale 2 they are
 # close enough to uniform that scoring D as uniform still passed (p 0.58); at
 # 0.2 it fails at p < 1e-7 on two seeds (test_the_removal_check_can_fail).
-@pytest.mark.parametrize("m_max,with_births,n_steps,thin,removal", [
-    (0, True, 200_000, 100, None), (2, False, 300_000, 150, None),
-    (2, True, 200_000, 100, None), (2, False, 300_000, 150, RemovalWeights(0.2, 0.02)),
-    (2, True, 200_000, 100, RemovalWeights(0.2, 0.02))],
-    ids=["m0", "m2", "m2-births", "m2-informed", "m2-informed-births"])
-def test_merge_split_reproduces_the_exact_law(m_max, with_births, n_steps, thin, removal):
+@pytest.mark.parametrize("m_max,with_births,n_steps,thin,removal,order", [
+    (0, True, 200_000, 100, None, "remove_first"),
+    (2, False, 300_000, 150, None, "remove_first"),
+    (2, True, 200_000, 100, None, "remove_first"),
+    (2, False, 300_000, 150, RemovalWeights(0.2, 0.02), "remove_first"),
+    (2, True, 200_000, 100, RemovalWeights(0.2, 0.02), "remove_first"),
+    (3, False, 300_000, 150, None, "add_first"),
+    (3, False, 300_000, 150, RemovalWeights(0.2, 0.02), "add_first"),
+    (3, True, 200_000, 100, RemovalWeights(0.2, 0.02), "add_first")],
+    ids=["m0", "m2", "m2-births", "m2-informed", "m2-informed-births",
+         "add-first-m3", "add-first-m3-informed", "add-first-m3-informed-births"])
+def test_merge_split_reproduces_the_exact_law(m_max, with_births, n_steps, thin, removal, order):
     trace, jump = run(seed=7 + m_max, n_steps=n_steps, m_max=m_max, with_births=with_births,
-                      removal=removal)
+                      removal=removal, order=order)
     assert jump.stats.get("merge_accepted", 0) > 500 and jump.stats.get("split_accepted", 0) > 500
     assert occupancy_p(trace, 5_000, thin) > P_MIN
     for site in CANDIDATES:
@@ -277,6 +283,18 @@ def test_the_removal_check_can_fail():
             return -np.log(comb(len(w), len(idx))) if idx else 0.0
     trace, _ = run(seed=11, n_steps=300_000, m_max=2, with_births=False,
                    removal=AsIfUniform(0.2, 0.02))
+    assert occupancy_p(trace, 5_000, 150) < 1e-6
+
+
+def test_the_add_first_removal_check_can_fail(monkeypatch):
+    """Add-first: if the split scores its removal on x alone, without t, it must fail."""
+    rw = RemovalWeights(0.2, 0.02)
+    real = StrongJump._removal_lq
+    monkeypatch.setattr(StrongJump, "_removal_lq",
+                        lambda self, target, st, r, beta, idx, add:
+                        real(self, target, st, r, beta, idx, None))
+    trace, _ = run(seed=12, n_steps=300_000, m_max=3, with_births=False, removal=rw,
+                   order="add_first")
     assert occupancy_p(trace, 5_000, 150) < 1e-6
 
 

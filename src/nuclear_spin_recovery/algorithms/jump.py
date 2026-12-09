@@ -298,8 +298,13 @@ class RemovalWeights:
         if self.scale <= 0.0:
             raise ValueError("scale must be positive")
 
-    def weights(self, target, state, r, beta=1.0):
-        """(sites, w): the live sites of replica ``r`` and their draw weights."""
+    def weights(self, target, state, r, beta=1.0, add=None):
+        """(sites, w): the live sites of replica ``r`` and their draw weights.
+
+        ``add = (t, (o_par, o_perp))`` scores each spin i by the likelihood of x
+        minus i *plus t at that offset* (add-then-prune): spins that only stood
+        in for t then cost nothing to drop.
+        """
         k = int(state.k[r])
         sites = np.array(state.site_idx[r, :k], int)
         if self.mix == 1.0 or k <= 1:
@@ -307,6 +312,10 @@ class RemovalWeights:
         loo = _row(state, r, times=k)
         for i in range(k):
             loo.remove_spin(i, i)
+            if add is not None:
+                loo.add_spin(i, int(add[0]))
+                loo.set_offset(i, k - 1, 0, add[1][0])
+                loo.set_offset(i, k - 1, 1, add[1][1])
         z = np.asarray(target.log_prob(loo, beta=beta), float) / self.scale
         soft = np.exp(z - logsumexp(z))
         return sites, (1.0 - self.mix) * soft + self.mix / k
@@ -343,7 +352,7 @@ class StrongJump(Algorithm):
     """Merge / split of a strong spin at a data-chosen coupling (module docstring)."""
 
     def __init__(self, candidates, k_max, peaks, m_max=0, merge_prob=0.5,
-                 log_prior_k=None, selector=None, removal=None):
+                 log_prior_k=None, selector=None, removal=None, order="remove_first"):
         self.block = ParameterBlock("sites")
         self.candidates = np.asarray(candidates, int)
         self.k_max = int(k_max)
@@ -353,6 +362,9 @@ class StrongJump(Algorithm):
         self.log_prior_k = log_prior_k
         self.selector = selector if selector is not None else SiteSelector(peaks.prior, mix=1.0)
         self.removal = removal          # None: D uniform among the live spins
+        if order not in ("remove_first", "add_first"):
+            raise ValueError(f"order must be 'remove_first' or 'add_first', got {order!r}")
+        self.order = order
         if not 0.0 < self.merge_prob < 1.0:
             raise ValueError("merge_prob must be in (0, 1): each direction needs the other")
         if self.candidates.size == 0:
@@ -407,10 +419,12 @@ class StrongJump(Algorithm):
         moves = [None] * state.n_replicas
         n = state.n_sites
         for r in range(state.n_replicas):
+            first = self.order == "add_first"
             if rng.uniform() < self.merge_prob:
-                moves[r], log_ratio[r] = self._merge(proposed, target, rng, r, n, beta)
+                go = self._merge_add_first if first else self._merge
             else:
-                moves[r], log_ratio[r] = self._split(proposed, target, rng, r, n, beta)
+                go = self._split_add_first if first else self._split
+            moves[r], log_ratio[r] = go(proposed, target, rng, r, n, beta)
         proposed_lp = target.log_prob(proposed, beta=beta)
         with np.errstate(invalid="ignore"):
             accept = np.log(rng.uniform(size=state.n_replicas)) < (
@@ -488,3 +502,87 @@ class StrongJump(Algorithm):
         lr = -self._merge_log_ratio(n, k, kp, m, log_p_t, occ_c.size, o_old, o_cur, t, pk,
                                     log_q_d)
         return "split", lr
+
+    # ---------------------------------------------------------- add, then prune
+    #
+    # Merge x -> x': t and its offset are chosen on x itself; the m spins removed
+    # are drawn from q(D | x, t at o'), each spin of x scored by the likelihood of
+    # (x minus it) plus t.  Spins that only compensated for t's absence become
+    # cheap to drop, which a removal scored on x alone protects instead.
+    # Split x' -> x: pick t (uniform among occupied candidates), m, and E
+    # (uniform among free sites of x'); x = x' minus t plus E.  P(t | x),
+    # q_t(. | x) and q(E | x, t at its offset in x') are then evaluated on the
+    # rebuilt x exactly as the merge from x evaluates them.  The acceptance ratio
+    # has the same terms as the remove-first pair, evaluated at x instead of y.
+
+    def _removal_lq(self, target, st, r, beta, idx, add):
+        """log q(D | x, t) for slots ``idx`` of replica ``r`` (st = x)."""
+        k, m = int(st.k[r]), len(idx)
+        if m == 0:
+            return 0.0
+        if self.removal is None:
+            return -_log_comb(k, m)
+        _, w = self.removal.weights(target, st, r, beta, add=add)
+        return self.removal.log_q(w, list(idx))
+
+    def _merge_add_first(self, st, target, rng, r, n, beta):
+        k = int(st.k[r])
+        free_c = self.candidates[~st.occupied[r, self.candidates]]
+        if free_c.size == 0:
+            return None, 0.0
+        m = int(rng.integers(min(self.m_max, k) + 1))
+        kp = k - m + 1
+        if kp > self.k_max:
+            return None, 0.0
+        log_p = self.selector.log_p(target, st, r, free_c)
+        i = int(rng.choice(free_c.size, p=np.exp(log_p - logsumexp(log_p))))
+        t = int(free_c[i])
+        o_old = (float(st.site_dA_par[r, t]), float(st.site_dA_perp[r, t]))
+        pk = self.peaks.fit(target, st, r, t, beta)
+        o_new = self.peaks.draw(rng, pk)
+        if m == 0:
+            slots, log_q_d = [], 0.0
+        elif self.removal is None:
+            slots = list(rng.choice(k, m, replace=False))
+            log_q_d = -_log_comb(k, m)
+        else:
+            _, w = self.removal.weights(target, st, r, beta, add=(t, o_new))
+            slots = self.removal.draw(rng, w, m)
+            log_q_d = self.removal.log_q(w, slots)
+        for s_ in sorted(slots, reverse=True):
+            st.remove_spin(r, int(s_))
+        st.add_spin(r, t)
+        st.set_offset(r, kp - 1, 0, o_new[0])
+        st.set_offset(r, kp - 1, 1, o_new[1])
+        n_occ_c = int(st.occupied[r, self.candidates].sum())
+        lr = self._merge_log_ratio(n, k, kp, m, float(log_p[i]), n_occ_c, o_old, o_new, t, pk,
+                                   log_q_d)
+        return "merge", lr
+
+    def _split_add_first(self, st, target, rng, r, n, beta):
+        kp = int(st.k[r])
+        occ_c = self.candidates[st.occupied[r, self.candidates]]
+        if occ_c.size == 0:
+            return None, 0.0
+        t = int(rng.choice(occ_c))
+        m = int(rng.integers(min(self.m_max, self.k_max - kp + 1, n - kp) + 1))
+        free = np.flatnonzero(~st.occupied[r])
+        add = rng.choice(free, m, replace=False) if m else []
+        slot = int(np.flatnonzero(st.site_idx[r, :kp] == t)[0])
+        o_cur = (float(st.dA_par[r, slot]), float(st.dA_perp[r, slot]))
+        st.remove_spin(r, slot)
+        for s_ in add:
+            st.add_spin(r, int(s_))
+        k = kp - 1 + m                                  # st is now x
+        pk = self.peaks.fit(target, st, r, t, beta)
+        o_old = self.peaks.draw(rng, pk)
+        st.site_dA_par[r, t], st.site_dA_perp[r, t] = o_old
+        free_x = self.candidates[~st.occupied[r, self.candidates]]
+        log_p = self.selector.log_p(target, st, r, free_x)
+        log_p_t = float(log_p[int(np.flatnonzero(free_x == t)[0])])
+        idx = [int(np.flatnonzero(st.site_idx[r, :k] == s_)[0]) for s_ in add]
+        log_q_d = self._removal_lq(target, st, r, beta, idx, (t, o_cur))
+        lr = -self._merge_log_ratio(n, k, kp, m, log_p_t, occ_c.size, o_old, o_cur, t, pk,
+                                    log_q_d)
+        return "split", lr
+

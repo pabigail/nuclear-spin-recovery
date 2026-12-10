@@ -143,10 +143,14 @@ class OffsetPeaks:
     """q_t(o | y): a mixture over the peaks of the single-spin gain surface."""
 
     def __init__(self, prior, grid_sigma=4.0, grid_step=1.0, n_seeds=12, n_peaks=6,
-                 refine=10, peak_sd=0.25, mix=0.2, sharpness=0.01):
+                 refine=10, peak_sd=0.25, mix=0.2, sharpness=0.01, grid_points=None):
         self.prior = prior
         self.grid_sigma = float(grid_sigma)
         self.grid_step = float(grid_step)
+        # With grid_points, a site whose +-grid_sigma box would need more than that
+        # many points per axis at grid_step gets a coarser step, and the peaks are
+        # refined level by level (each 1 / refine of the last) down to grid_step / refine.
+        self.grid_points = None if grid_points is None else int(grid_points)
         self.n_seeds = int(n_seeds)
         self.n_peaks = int(n_peaks)
         self.refine = int(refine)
@@ -157,29 +161,44 @@ class OffsetPeaks:
             raise ValueError(f"mix must be in (0, 1], got {mix}: the prior part keeps "
                              "every offset reachable")
 
+    def _step(self, w):
+        """The coarse grid step at a site of widths ``w``."""
+        if self.grid_points is None:
+            return self.grid_step
+        return max(self.grid_step, 2.0 * self.grid_sigma * max(w) / max(1, self.grid_points - 1))
+
     def fit(self, target, y, r, site, beta=1.0):
-        w = (self.prior.width(site, 0), self.prior.width(site, 1))
+        hyper = self.prior.hyper_of(y, r) if hasattr(self.prior, "hyper_of") else None
+        w = ((self.prior.width(site, 0, hyper), self.prior.width(site, 1, hyper))
+             if hyper is not None else (self.prior.width(site, 0), self.prior.width(site, 1)))
         flat = self.prior.prior == "flat"
         if self.mix == 1.0:
             return Peaks(np.zeros((0, 2)), np.zeros(0), np.zeros(0), w, flat)
-        axes = [np.arange(-self.grid_sigma * wc, self.grid_sigma * wc + 1e-9, self.grid_step)
+        step = self._step(w)
+        axes = [np.arange(-self.grid_sigma * wc, self.grid_sigma * wc + 1e-9, step)
                 for wc in w]
         gp, gq = (x.ravel() for x in np.meshgrid(*axes, indexing="ij"))
         terms = None if hasattr(target, "offset_gain") else _base_terms(target, y, r)
         g = offset_gains(target, y, r, site, gp, gq, beta, terms=terms)
         seeds = []
         for i in np.argsort(-g, kind="stable"):
-            if all(np.hypot(gp[i] - a, gq[i] - b) > 1.5 * self.grid_step for a, b in seeds):
+            if all(np.hypot(gp[i] - a, gq[i] - b) > 1.5 * step for a, b in seeds):
                 seeds.append((gp[i], gq[i]))
                 if len(seeds) == self.n_seeds:
                     break
-        fine = np.linspace(-self.grid_step, self.grid_step, 2 * self.refine + 1)
-        fp, fq = (x.ravel() for x in np.meshgrid(fine, fine, indexing="ij"))
         peaks = []
         for a, b in seeds:
-            g2 = offset_gains(target, y, r, site, a + fp, b + fq, beta, terms=terms)
-            j = int(np.argmax(g2))
-            peaks.append((a + fp[j], b + fq[j], g2[j]))
+            h, best = step, None
+            while True:                    # one level at the default (step == grid_step)
+                fine = np.linspace(-h, h, 2 * self.refine + 1)
+                fp, fq = (x.ravel() for x in np.meshgrid(fine, fine, indexing="ij"))
+                g2 = offset_gains(target, y, r, site, a + fp, b + fq, beta, terms=terms)
+                j = int(np.argmax(g2))
+                a, b, best = a + fp[j], b + fq[j], g2[j]
+                h /= self.refine
+                if h < self.grid_step * (1 - 1e-9):
+                    break
+            peaks.append((a, b, best))
         peaks.sort(key=lambda p: -p[2])
         kept = []
         for p in peaks:
@@ -233,10 +252,12 @@ class SiteSelector:
     depends only on (y, F), which the merge and its reverse share.
     """
 
-    def __init__(self, prior, exp=None, step=4.0, grid_sigma=4.0, rank_scale=5.0, mix=0.1):
+    def __init__(self, prior, exp=None, step=4.0, grid_sigma=4.0, rank_scale=5.0, mix=0.1,
+                 grid_points=None):
         self.prior = prior
         self.exp = exp
         self.step = float(step)
+        self.grid_points = None if grid_points is None else int(grid_points)
         self.grid_sigma = float(grid_sigma)
         self.rank_scale = float(rank_scale)
         self.mix = float(mix)
@@ -260,9 +281,13 @@ class SiteSelector:
         custom = hasattr(target, "offset_gain")
         terms = None if custom else _base_terms(target, y, r, self._exp(target))
         score = np.empty(n)
+        hyper = self.prior.hyper_of(y, r) if hasattr(self.prior, "hyper_of") else None
         for i, t in enumerate(free):
-            w = (self.prior.width(int(t), 0), self.prior.width(int(t), 1))
-            axes = [np.arange(-self.grid_sigma * wc, self.grid_sigma * wc + 1e-9, self.step)
+            w = ((self.prior.width(int(t), 0, hyper), self.prior.width(int(t), 1, hyper))
+                 if hyper is not None else (self.prior.width(int(t), 0), self.prior.width(int(t), 1)))
+            step = self.step if self.grid_points is None else max(
+                self.step, 2.0 * self.grid_sigma * max(w) / max(1, self.grid_points - 1))
+            axes = [np.arange(-self.grid_sigma * wc, self.grid_sigma * wc + 1e-9, step)
                     for wc in w]
             gp, gq = (x.ravel() for x in np.meshgrid(*axes, indexing="ij"))
             score[i] = offset_gains(target, y, r, int(t), gp, gq, terms=terms).max()
@@ -378,13 +403,20 @@ class StrongJump(Algorithm):
         return 0.0 if self.log_prior_k is None else float(self.log_prior_k(k))
 
     def _offset_lp(self, site, o):
-        """Log prior of offset pair ``o`` at ``site``; -inf outside the support."""
+        """Log prior of offset pair ``o`` at ``site``; -inf outside the support.
+
+        Under the hyperparameters of the replica being moved (``self._hyper``,
+        set by :meth:`step`); a merge or split never changes them.
+        """
         prior = self.peaks.prior
+        hyper = getattr(self, "_hyper", None)
+        kw = {} if hyper is None else {"hyper": hyper}
         out = 0.0
         for c in range(2):
-            if abs(o[c]) > prior.bound(prior.width(site, c)):
+            w = prior.width(site, c, hyper) if hyper is not None else prior.width(site, c)
+            if abs(o[c]) > prior.bound(w):
                 return -np.inf
-            out += prior.log_prior(o[c], site=site, component=c)
+            out += prior.log_prior(o[c], site=site, component=c, **kw)
         return out
 
     def _log_q_removal(self, target, state, r, beta, sites):
@@ -418,13 +450,16 @@ class StrongJump(Algorithm):
         log_ratio = np.zeros(state.n_replicas)
         moves = [None] * state.n_replicas
         n = state.n_sites
+        prior = self.peaks.prior
         for r in range(state.n_replicas):
+            self._hyper = prior.hyper_of(proposed, r) if hasattr(prior, "hyper_of") else None
             first = self.order == "add_first"
             if rng.uniform() < self.merge_prob:
                 go = self._merge_add_first if first else self._merge
             else:
                 go = self._split_add_first if first else self._split
             moves[r], log_ratio[r] = go(proposed, target, rng, r, n, beta)
+        self._hyper = None
         proposed_lp = target.log_prob(proposed, beta=beta)
         with np.errstate(invalid="ignore"):
             accept = np.log(rng.uniform(size=state.n_replicas)) < (

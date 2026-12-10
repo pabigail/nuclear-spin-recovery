@@ -30,6 +30,7 @@ class Trace:
         self._dA_perp = []
         self._log_prob = []
         self._algorithm = []
+        self._slack = []          # (s_par, s_perp, length) of replica 0; NaN without State.slack
         # Building an array from the append lists is O(n).  Without a cache a
         # caller that reads a property once per step is O(n^2) -- 20,000 steps
         # cost 32 s of pure rebuilding.  Arrays are handed out read-only so the
@@ -64,6 +65,8 @@ class Trace:
         self._dA_perp.append(np.array(state.dA_perp[0], dtype=float))
         self._log_prob.append(float(lp.reshape(-1)[0]))
         self._algorithm.append(str(algorithm))
+        slack = getattr(state, "slack", None)
+        self._slack.append(np.full(3, np.nan) if slack is None else np.array(slack[0], dtype=float))
         self._cache.clear()
 
     @property
@@ -100,6 +103,13 @@ class Trace:
     def dA_perp(self):
         """(n_steps, k_max) float -- offset from the table A_perp, kHz."""
         return self._build("dA_perp", self._dA_perp, float, (0, self.k_max))
+
+    @property
+    def slack(self):
+        """(n_steps, 3) float -- hierarchical offset-prior hyperparameters (NaN if none)."""
+        if len(self._slack) != len(self._k):         # traces built before the field existed
+            return np.full((len(self._k), 3), np.nan)
+        return self._build("slack", self._slack, float, (0, 3))
 
     @property
     def log_prob(self):
@@ -141,6 +151,7 @@ class Trace:
         array, so nothing here needs ``allow_pickle`` to be read back.
         """
         arrays = {name: np.asarray(getattr(self, name)) for name in self._FIELDS}
+        arrays["slack"] = np.asarray(self.slack)
         np.savez_compressed(
             path,
             algorithm=np.array(self._algorithm, dtype=np.str_),
@@ -167,6 +178,8 @@ class Trace:
                         [np.array(row, dtype=float) for row in handle[name]])
             out._log_prob = [float(v) for v in handle["log_prob"]]
             out._algorithm = [str(v) for v in handle["algorithm"]]
+            out._slack = ([np.array(row, dtype=float) for row in handle["slack"]]
+                          if "slack" in handle else [np.full(3, np.nan)] * len(out._k))
         return out
 
     def discard_burn_in(self, n_burn):
@@ -186,4 +199,5 @@ class Trace:
         out._dA_perp = list(self._dA_perp[n_burn:])
         out._log_prob = list(self._log_prob[n_burn:])
         out._algorithm = list(self._algorithm[n_burn:])
+        out._slack = list(self._slack[n_burn:])
         return out

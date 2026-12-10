@@ -81,6 +81,9 @@ class RWMH(Algorithm):
             current = float(values[r, slot])
             where = ({"site": int(state.site_idx[r, slot]), "component": int(which)}
                      if site_scaled else {})
+            hyper = self.proposal.hyper_of(state, r) if site_scaled else None
+            if hyper is not None:
+                where["hyper"] = hyper
             proposed, ratio = self.proposal.propose(rng, current, **where)
             state.set_offset(r, slot, which, proposed)
             log_ratio[r] = (ratio
@@ -100,10 +103,12 @@ class RWMH(Algorithm):
             if free.size == 0:
                 continue
             site = int(rng.choice(free))
+            hyper = self.proposal.hyper_of(state, r)
+            kw = {} if hyper is None else {"hyper": hyper}
             state.site_dA_par[r, site] = self.proposal.draw_prior(
-                rng, site=site, component=0)
+                rng, site=site, component=0, **kw)
             state.site_dA_perp[r, site] = self.proposal.draw_prior(
-                rng, site=site, component=1)
+                rng, site=site, component=1, **kw)
 
     def _propose_sites(self, state, rng):
         """Move one spin per replica to a neighbouring free site, in place."""

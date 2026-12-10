@@ -6,6 +6,7 @@ from .jump import OffsetPeaks, RemovalWeights, SiteSelector, StrongJump, offset_
 from .relabel import Relabel
 from .rjmcmc import RJMCMC, BirthDeathKernel
 from .rwmh import RWMH, CouplingWalk
+from .slack import SlackUpdate
 from .tempering import ParallelTempering, geometric_ladder
 
 __all__ = [
@@ -14,6 +15,7 @@ __all__ = [
     "Relabel",
     "ResidualBirths",
     "SiteSelector",
+    "SlackUpdate",
     "OffsetPeaks",
     "RemovalWeights",
     "StrongJump",

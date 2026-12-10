@@ -148,7 +148,7 @@ def merge_traces(traces):
                 )
     out = Trace(first.n_sites, first.k_max, first.n_exp)
     for store in ("_site_idx", "_k", "_lam", "_n_stretch", "_sigma",
-                  "_dA_par", "_dA_perp", "_log_prob", "_algorithm"):
+                  "_dA_par", "_dA_perp", "_log_prob", "_algorithm", "_slack"):
         merged = []
         for trace in traces:
             merged.extend(getattr(trace, store))

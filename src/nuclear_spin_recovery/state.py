@@ -52,9 +52,14 @@ class State:
     FIELDS = ("site_idx", "k", "lam", "n_stretch", "sigma", "dA_par", "dA_perp")
     #: Per-replica arrays present only with site memory.
     MEMORY_FIELDS = ("site_dA_par", "site_dA_perp")
+    #: Per-replica hyperparameters of a hierarchical offset prior, (R, 3):
+    #: (s_par, s_perp, length) of ``DistanceSlackOffset``.  Present only once a
+    #: ``SlackUpdate`` block has run; until then every move uses the defaults.
+    SLACK_FIELDS = ("slack",)
 
     def __init__(self, site_idx, k, lam, n_stretch, sigma, n_sites, k_max,
-                 dA_par=None, dA_perp=None, site_dA_par=None, site_dA_perp=None):
+                 dA_par=None, dA_perp=None, site_dA_par=None, site_dA_perp=None,
+                 slack=None):
         self.site_idx = np.asarray(site_idx, dtype=int)
         self.k = np.asarray(k, dtype=int)
         self.lam = np.asarray(lam, dtype=float)
@@ -71,6 +76,7 @@ class State:
                             else np.asarray(site_dA_par, float))
         self.site_dA_perp = (None if site_dA_perp is None
                              else np.asarray(site_dA_perp, float))
+        self.slack = None if slack is None else np.asarray(slack, float)
         self._occupied = self._derive_occupancy()
 
     @property
@@ -83,7 +89,8 @@ class State:
 
         ``occupied`` is not among them: it is derived, and is copied alongside.
         """
-        return self.FIELDS + (self.MEMORY_FIELDS if self.has_site_memory else ())
+        return (self.FIELDS + (self.MEMORY_FIELDS if self.has_site_memory else ())
+                + (self.SLACK_FIELDS if self.slack is not None else ()))
 
     def enable_site_memory(self):
         """Turn site memory on, remembering the offsets the spins have now.

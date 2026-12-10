@@ -72,6 +72,7 @@ class Relabel(Algorithm):
         n = self.a_par.size
         self.width = np.array([[prior.width(j, c) for c in range(2)] for j in range(n)])
         self.bound = np.array([[prior.bound(w) for w in row] for row in self.width])
+        self._default = (self.width, self.bound)
         self.flat = getattr(prior, "prior", "gaussian") == "flat"
         self.a_min = float(a_min)       # only spins with |coupling| >= a_min are picked
 
@@ -108,6 +109,16 @@ class Relabel(Algorithm):
                 continue
             lw += -np.log(2.0 * w) if self.flat else -0.5 * (o[c] / w) ** 2 - np.log(w)
         return lw
+
+    def _use_hyper(self, state, r):
+        """Set the widths to replica r's (a hierarchical prior); returns its hyper."""
+        hyper = self.prior.hyper_of(state, r) if hasattr(self.prior, "hyper_of") else None
+        if hyper is None:
+            self.width, self.bound = self._default
+        else:
+            self.width = np.asarray(self.prior.widths(hyper))
+            self.bound = self.prior.bound(self.width)
+        return hyper
 
     def hosts(self, state, r, slot):
         """(candidate sites, their log weights) for the spin in ``slot`` of replica r."""
@@ -148,6 +159,7 @@ class Relabel(Algorithm):
                 if slots.size == 0:
                     continue
             slot = int(rng.choice(slots))
+            hyper = self._use_hyper(proposed, r)
             cand, lw, (c_par, c_perp) = self.hosts(proposed, r, slot)
             p = np.exp(lw - lw.max())
             p /= p.sum()
@@ -160,8 +172,9 @@ class Relabel(Algorithm):
             proposed.move_spin(r, slot, j)
             proposed.set_offset(r, slot, 0, o_new[0])
             proposed.set_offset(r, slot, 1, o_new[1])
-            proposed.site_dA_par[r, s] = self.prior.draw_prior(rng, site=s, component=0)
-            proposed.site_dA_perp[r, s] = self.prior.draw_prior(rng, site=s, component=1)
+            kw = {} if hyper is None else {"hyper": hyper}
+            proposed.site_dA_par[r, s] = self.prior.draw_prior(rng, site=s, component=0, **kw)
+            proposed.site_dA_perp[r, s] = self.prior.draw_prior(rng, site=s, component=1, **kw)
             if self.weights_mode == "uniform":
                 log_ratio[r] = self._log_phi(j, o_new) - self._log_phi(s, o_old)
             # "prior": the ratio is exactly zero (module docstring)

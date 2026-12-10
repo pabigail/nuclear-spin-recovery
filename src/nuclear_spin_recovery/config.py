@@ -35,6 +35,7 @@ from .algorithms import (
     RemovalWeights,
     ResidualBirths,
     SiteSelector,
+    SlackUpdate,
     StrongJump,
     Target,
 )
@@ -48,6 +49,7 @@ from .neighbors import CouplingNeighborIndex, NeighborIndex
 from .proposals import (
     ContinuousReflected,
     DiscreteLatticeWalk,
+    DistanceSlackOffset,
     GaussianOffset,
     SiteScaledOffset,
 )
@@ -58,7 +60,8 @@ from .state import State
 #: ignored: on a cluster the run would complete and quietly sample the wrong
 #: model.
 KNOWN_ALGORITHMS = ("sites", "lam", "n_stretch", "sigma", "offsets",
-                    "rjmcmc", "tempering", "coupling_walk", "strong_jump", "relabel")
+                    "rjmcmc", "tempering", "coupling_walk", "strong_jump", "relabel",
+                    "slack")
 
 #: Perlmutter defaults, from the allocation.  Overridable per call.
 PERLMUTTER_ACCOUNT = "m5305"
@@ -102,7 +105,11 @@ _BLOCK = {
     "offsets": {"radius": 1.5, "scale": 4.0, "bound": None,
                 "width": "absolute", "fraction_par": 0.0, "fraction_perp": 0.0,
                 "floor": 0.0, "prior": "gaussian", "n_sigma": 5.0,
-                "redraw_unoccupied": False},
+                "redraw_unoccupied": False,
+                # width = "distance" (DistanceSlackOffset, Strategy 3): slack
+                # s * exp(-(r - r0) / length) added in quadrature, r from centre
+                "s_par": 0.0, "s_perp": 0.0, "length": 1.0, "r0": 0.0,
+                "centre": None, "learn": [], "bounds": None},
     "rjmcmc": {"k_max": _REQUIRED, "birth_prob": 0.5, "births": "uniform",
                "birth_mix": 0.2, "birth_sharpness": 1.0},
     "coupling_walk": {"radius": 1.5, "scale": 5.0},
@@ -111,8 +118,9 @@ _BLOCK = {
                     "mix": 0.2, "sharpness": 0.01, "select_exp": "fewest",
                     "select_step": 4.0, "select_rank_scale": 5.0, "select_mix": 0.1,
                     "removal": "uniform", "removal_scale": 10.0, "removal_mix": 0.2,
-                    "order": "remove_first"},
+                    "order": "remove_first", "grid_points": None, "select_points": None},
     "relabel": {"a_min": 0.0, "weights": "prior"},
+    "slack": {"step": 0.2, "repeats": 10},
     "tempering": {"n_replicas": 6, "inner": "sites", "inner_steps": None,
                   "radius": 5.0, "swap": "random", "persistent": False},
 }
@@ -123,7 +131,7 @@ OFFSET_MEMORY = ("spin", "site")
 
 #: How wide the offset prior is: the same number of kHz everywhere, or set by
 #: each site's own table value.
-OFFSET_WIDTHS = ("absolute", "site")
+OFFSET_WIDTHS = ("absolute", "site", "distance")
 
 
 def _resolve(section, raw, schema, where):
@@ -371,6 +379,11 @@ class RunConfig:
             return Step(self._strong_jump(spec, site_table), n_steps)
         if name == "relabel":
             return Step(self._relabel(spec, site_table), n_steps)
+        if name == "slack":
+            source = self._prior_source("slack")
+            return Step(SlackUpdate(self._offsets(source, site_table).proposal,
+                                    step=float(spec["step"]),
+                                    repeats=int(spec["repeats"])), n_steps)
         if name == "rjmcmc":
             births = (None if spec["births"] == "uniform" else
                       ResidualBirths(mix=float(spec["birth_mix"]),
@@ -394,7 +407,16 @@ class RunConfig:
     @staticmethod
     def _offsets(spec, site_table):
         """The offset walk a resolved ``offsets`` block describes."""
-        if spec["width"] == "site":
+        if spec["width"] == "distance":
+            proposal = DistanceSlackOffset(
+                radius=spec["radius"], site_table=site_table,
+                fraction_par=spec["fraction_par"], fraction_perp=spec["fraction_perp"],
+                floor=spec["floor"], n_sigma=spec["n_sigma"],
+                redraw_unoccupied=spec["redraw_unoccupied"], s_par=spec["s_par"],
+                s_perp=spec["s_perp"], length=spec["length"], r0=spec["r0"],
+                centre=spec["centre"], learn=tuple(spec["learn"] or ()),
+                bounds=spec["bounds"])
+        elif spec["width"] == "site":
             proposal = SiteScaledOffset(
                 radius=spec["radius"], site_table=site_table,
                 fraction_par=spec["fraction_par"],
@@ -406,21 +428,30 @@ class RunConfig:
                                       bound=spec["bound"])
         return RWMH(ParameterBlock("offsets"), proposal)
 
+    def _prior_source(self, name):
+        """The offsets block whose prior ``name`` uses: width 'site' or 'distance'."""
+        source = next((b for b in self.schedule if b["algorithm"] == "offsets"), None)
+        if source is None or source["width"] not in ("site", "distance"):
+            raise ValueError(f"{name} needs an offsets block with width = 'site' or "
+                             "'distance': it uses that block's per-site prior")
+        if name == "slack" and not source["learn"]:
+            raise ValueError("slack needs an offsets block with width = 'distance' and a "
+                             "non-empty learn list: there is nothing to update")
+        return source
+
     def _strong_jump(self, spec, site_table):
         """Merge / split of strong spins, with the offset prior of the offsets block."""
-        source = next((b for b in self.schedule if b["algorithm"] == "offsets"), None)
-        if source is None or source["width"] != "site":
-            raise ValueError("strong_jump needs an offsets block with width = 'site': "
-                             "it draws offsets from, and scores them against, that prior")
+        source = self._prior_source("strong_jump")
         prior = self._offsets(source, site_table).proposal
         mag = np.hypot(site_table.a_par, site_table.a_perp)
         peaks = OffsetPeaks(prior, grid_sigma=spec["grid_sigma"], grid_step=spec["grid_step"],
                             n_seeds=spec["n_seeds"], n_peaks=spec["n_peaks"],
                             peak_sd=spec["peak_sd"], mix=spec["mix"],
-                            sharpness=spec["sharpness"])
+                            sharpness=spec["sharpness"], grid_points=spec["grid_points"])
         selector = SiteSelector(prior, exp=spec["select_exp"], step=spec["select_step"],
                                 grid_sigma=spec["grid_sigma"],
-                                rank_scale=spec["select_rank_scale"], mix=spec["select_mix"])
+                                rank_scale=spec["select_rank_scale"], mix=spec["select_mix"],
+                                grid_points=spec["select_points"])
         return StrongJump(np.flatnonzero(mag >= float(spec["a_min"])),
                           k_max=int(self.state["k_max"]), peaks=peaks,
                           m_max=int(spec["m_max"]), merge_prob=float(spec["merge_prob"]),
@@ -429,10 +460,7 @@ class RunConfig:
 
     def _relabel(self, spec, site_table):
         """Coupling-preserving host change, with the offset prior of the offsets block."""
-        source = next((b for b in self.schedule if b["algorithm"] == "offsets"), None)
-        if source is None or source["width"] != "site":
-            raise ValueError("relabel needs an offsets block with width = 'site': its "
-                             "prior says which sites can host a coupling")
+        source = self._prior_source("relabel")
         if spec["weights"] not in Relabel.WEIGHTS:
             raise ValueError(f"relabel weights must be one of {list(Relabel.WEIGHTS)}, "
                              f"got {spec['weights']!r}")
@@ -489,9 +517,19 @@ def _check_offsets(block, memory, where):
         if float(block[key]) < 0.0:
             raise ValueError(f"{where}: {key} must be non-negative, "
                              f"got {block[key]}")
-    if block["width"] == "site" and memory != "site":
+    if block["width"] == "distance":
+        if block["prior"] != "gaussian":
+            raise ValueError(f"{where}: width = 'distance' supports prior = 'gaussian' only")
+        if float(block["length"]) <= 0 or min(float(block["s_par"]), float(block["s_perp"])) < 0:
+            raise ValueError(f"{where}: length must be positive and s_par, s_perp non-negative")
+        c = block["centre"]
+        if c is not None and (not isinstance(c, (list, tuple)) or len(c) != 3):
+            raise ValueError(f"{where}: centre must be [x, y, z] (Angstrom) or omitted")
+    elif block["learn"] or block["bounds"] is not None:
+        raise ValueError(f"{where}: learn and bounds apply only with width = 'distance'")
+    if block["width"] in ("site", "distance") and memory != "site":
         raise ValueError(
-            f"{where}: width = 'site' needs state.offset_memory = 'site'. "
+            f"{where}: width = '{block['width']}' needs state.offset_memory = 'site'. "
             f"Without site memory an offset travels with its spin from one "
             f"site's prior into another's, and the site move has no term for "
             f"that."

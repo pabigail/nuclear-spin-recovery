@@ -80,24 +80,33 @@ class Relabel(Algorithm):
         return "relabel:sites"
 
     def log_w(self, c_par, c_perp):
-        """log phi_j(c - A_j) for every site j (up to one constant); -inf off support."""
+        """log phi_j(c - A_j) for every site j, NORMALISED; -inf off support.
+
+        The normalisation (1 / width for a Gaussian, 1 / (2 width) for a box)
+        differs from site to site, so it must be kept: the cancellation in the
+        module docstring needs w_j = phi_j(o'_j) exactly, up to a constant
+        shared by all j.  (The truncation factor erf(n_sigma / sqrt 2) is shared.)
+        """
         o = np.column_stack([c_par - self.a_par, c_perp - self.a_perp])
         inside = (np.abs(o) <= self.bound).all(axis=1)
+        safe = np.where(self.width > 0, self.width, 1.0)
         if self.flat:
-            lw = np.zeros(o.shape[0])
+            lw = -np.log(2.0 * safe).sum(axis=1)
         else:
-            with np.errstate(divide="ignore", invalid="ignore"):
-                z = np.where(self.width > 0, o / np.where(self.width > 0, self.width, 1.0), 0.0)
-            lw = -0.5 * (z * z).sum(axis=1)
+            z = np.where(self.width > 0, o / safe, 0.0)
+            lw = -0.5 * (z * z).sum(axis=1) - np.log(safe).sum(axis=1)
         return np.where(inside, lw, -np.inf)
 
     def _log_phi(self, j, o):
+        """Normalised log phi_j(o) (see :meth:`log_w`); -inf off support."""
         lw = 0.0
         for c in range(2):
             if abs(o[c]) > self.bound[j, c]:
                 return -np.inf
-            if not self.flat and self.width[j, c] > 0:
-                lw += -0.5 * (o[c] / self.width[j, c]) ** 2
+            w = self.width[j, c]
+            if w <= 0:
+                continue
+            lw += -np.log(2.0 * w) if self.flat else -0.5 * (o[c] / w) ** 2 - np.log(w)
         return lw
 
     def hosts(self, state, r, slot):
